@@ -3,13 +3,13 @@ import { archOf, buildFeedYml } from "./mac-update-feed.mjs";
 
 const ARM = {
 	version: "1.9.3",
-	url: "Openscreen-Mac-arm64-1.9.3.zip",
+	url: "bai-openscreen-Mac-arm64-1.9.3.zip",
 	sha512: "ARMDIGEST==",
 	size: 111,
 };
 const X64 = {
 	version: "1.9.3",
-	url: "Openscreen-Mac-x64-1.9.3.zip",
+	url: "bai-openscreen-Mac-x64-1.9.3.zip",
 	sha512: "X64DIGEST==",
 	size: 222,
 };
@@ -17,8 +17,8 @@ const NOW = new Date("2026-08-13T09:00:00.000Z");
 
 describe("archOf", () => {
 	it("reads the substring electron-updater actually matches on", () => {
-		expect(archOf("Openscreen-Mac-arm64-1.9.3.zip")).toBe("arm64");
-		expect(archOf("Openscreen-Mac-x64-1.9.3.zip")).toBe("x64");
+		expect(archOf("bai-openscreen-Mac-arm64-1.9.3.zip")).toBe("arm64");
+		expect(archOf("bai-openscreen-Mac-x64-1.9.3.zip")).toBe("x64");
 	});
 
 	// The whole reason this helper exists. Our DMGs are named for the user; the ZIPs must be
@@ -33,8 +33,8 @@ describe("buildFeedYml", () => {
 	it("emits one feed listing both architectures", () => {
 		const yml = buildFeedYml([ARM, X64], NOW);
 		expect(yml).toContain("version: 1.9.3");
-		expect(yml).toContain("  - url: Openscreen-Mac-arm64-1.9.3.zip");
-		expect(yml).toContain("  - url: Openscreen-Mac-x64-1.9.3.zip");
+		expect(yml).toContain("  - url: bai-openscreen-Mac-arm64-1.9.3.zip");
+		expect(yml).toContain("  - url: bai-openscreen-Mac-x64-1.9.3.zip");
 		expect(yml).toContain("releaseDate: '2026-08-13T09:00:00.000Z'");
 		// Two entries, not one — the failure mode of electron-builder#5592 is a feed that
 		// silently lists a single arch after the second job overwrites the first.
@@ -43,7 +43,7 @@ describe("buildFeedYml", () => {
 
 	it("points the arch-blind fallback at x64 so it degrades to Rosetta, never to broken", () => {
 		const yml = buildFeedYml([ARM, X64], NOW);
-		expect(yml).toMatch(/^path: Openscreen-Mac-x64-1\.9\.3\.zip$/m);
+		expect(yml).toMatch(/^path: bai-openscreen-Mac-x64-1\.9\.3\.zip$/m);
 		expect(yml).toMatch(/^sha512: X64DIGEST==$/m);
 	});
 
