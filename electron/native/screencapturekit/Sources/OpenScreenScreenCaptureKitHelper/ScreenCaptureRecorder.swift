@@ -832,8 +832,9 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 					throw HelperError.sourceNotFound("No ScreenCaptureKit display hosts window \(windowId).")
 				}
 				// The 12.3 SDK's init takes no `excludingWindows:` — an included-only
-				// filter is exactly what this fallback wants anyway.
-				filter = SCContentFilter(display: hostDisplay, includingWindows: [window])
+				// filter is exactly what this fallback wants anyway. Swift imports the
+				// ObjC `includingWindows:` argument as `including:`.
+				filter = SCContentFilter(display: hostDisplay, including: [window])
 			}
 			let size = captureSize(
 				for: filter,
