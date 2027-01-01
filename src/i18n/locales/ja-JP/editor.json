@@ -508,5 +508,9 @@
 	"cpuCompositor": {
 		"notice": "対応 GPU がないため CPU で描画しています。再生が遅くなります。",
 		"exportWarning": "対応 GPU がありません。この書き出しは CPU で実行されるため、通常よりはるかに時間がかかります。"
+	},
+	"voiceCleanup": {
+		"nothingFound": "No fillers or long pauses found in the transcript",
+		"done": "Cut {{count}} spots, about {{seconds}}s shorter"
 	}
 }

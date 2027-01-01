@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "Không phát hiện giọng nói",
 		"smartCutsFailed": "Phiên âm thất bại — thử lại trong Media",
 		"addAudioTooltip": "Thêm âm thanh",
-		"addedWord": "Từ đã thêm: \"{{word}}\" — không có âm thanh phía sau"
+		"addedWord": "Từ đã thêm: \"{{word}}\" — không có âm thanh phía sau",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "Thêm thuyết minh",

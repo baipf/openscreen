@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "Konuşma algılanmadı",
 		"smartCutsFailed": "Metne dökme başarısız — Medya bölümünden yeniden deneyin",
 		"addAudioTooltip": "Ses ekle",
-		"addedWord": "Eklenen kelime: \"{{word}}\" — arkasında ses yok"
+		"addedWord": "Eklenen kelime: \"{{word}}\" — arkasında ses yok",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "Seslendirme ekle",

@@ -820,6 +820,69 @@ export function NewEditorShell() {
 		[enqueueTimelineWrite, saveDocument, te],
 	);
 
+	// Voiceover one-click cut: the deterministic pass over every transcript's word
+	// timestamps — fillers (嗯/呃/um…) dropped whole, pauses over `maxPauseSec`
+	// shrunk to a breath — authored as the same trim ranges the transcript pane
+	// writes, so the pills, undo and export all treat it like any hand cut. One
+	// enqueue for the whole batch, so it is one undo step and cannot interleave
+	// with a word edit.
+	const handleVoiceCleanup = useCallback(() => {
+		void enqueueTimelineWrite(async () => {
+			const doc = useProjectStore.getState().document;
+			if (!doc) return;
+			const { planVoiceCleanup } = await import("@/lib/ai-edition/document/voiceCleanup");
+			const drops = doc.transcripts
+				.flatMap((transcript) => planVoiceCleanup(transcript).drops)
+				.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+			// Transcripts from different assets can describe the same ruler span;
+			// cutting it twice would vent two identical trim rows into one pill.
+			const unique: typeof drops = [];
+			for (const drop of drops) {
+				if (unique.length && drop.startSec < unique.at(-1)!.endSec - 1e-6) continue;
+				unique.push(drop);
+			}
+			if (unique.length === 0) {
+				toast.info(te("voiceCleanup.nothingFound"));
+				return;
+			}
+			const rows = unique.flatMap((drop) =>
+				ventilateTimelineSpanToTrims(drop.startSec, drop.endSec, doc.timeline.clips).map(
+					(range) => ({
+						id: createId("trim"),
+						assetId: range.assetId,
+						clipId: range.clipId,
+						// No one-frame flash between this cut and one already on the same clip.
+						...mergeCloseCuts(
+							{ startSec: range.sourceStartSec, endSec: range.sourceEndSec },
+							doc.timeline.trimRanges.filter((t) =>
+								trimAppliesToClip(t, { id: range.clipId, assetId: range.assetId }),
+							),
+							doc.assets.find((a) => a.id === range.assetId)?.video?.fps,
+						),
+						reason: drop.reason,
+						origin: "user" as const,
+					}),
+				),
+			);
+			const saved = await saveDocument(
+				{
+					...doc,
+					timeline: { ...doc.timeline, trimRanges: [...doc.timeline.trimRanges, ...rows] },
+				},
+				{ history: true },
+			);
+			if (saved) {
+				const removedSec = unique.reduce((t, d) => t + (d.endSec - d.startSec), 0);
+				toast.success(
+					te("voiceCleanup.done", {
+						count: rows.length,
+						seconds: Math.round(removedSec * 10) / 10,
+					}),
+				);
+			}
+		});
+	}, [enqueueTimelineWrite, saveDocument, te]);
+
 	// Every row of the pill at once: a cut ventilated across a clip boundary is several
 	// rows and one pill, and `dropTrimPillsByIds` resolves the rest of the group from any
 	// member. Dropping half would leave the word still cut with nothing on screen to say so.
@@ -1917,6 +1980,7 @@ export function NewEditorShell() {
 						playing={playing}
 						onTogglePlay={togglePlay}
 						onAddVoiceover={openVoiceoverFlow}
+						onVoiceCleanup={handleVoiceCleanup}
 						onEditClip={setEditClipTarget}
 					/>
 				</div>

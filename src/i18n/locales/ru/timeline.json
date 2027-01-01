@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "Речь не обнаружена",
 		"smartCutsFailed": "Не удалось расшифровать — повторите из раздела «Медиа»",
 		"addAudioTooltip": "Добавить аудио",
-		"addedWord": "Добавленное слово: «{{word}}» — за ним нет звука"
+		"addedWord": "Добавленное слово: «{{word}}» — за ним нет звука",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "Добавить озвучку",

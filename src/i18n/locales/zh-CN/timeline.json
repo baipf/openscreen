@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "未检测到语音",
 		"smartCutsFailed": "转录失败 — 请在“媒体”中重试",
 		"addAudioTooltip": "添加音频",
-		"addedWord": "手动添加的文字：“{{word}}”，没有对应音频"
+		"addedWord": "手动添加的文字：“{{word}}”，没有对应音频",
+		"voiceCleanup": "口播一键剪",
+		"voiceCleanupHint": "识别口癖与长停顿，一键剪掉"
 	},
 	"audio": {
 		"addVoiceover": "添加配音",

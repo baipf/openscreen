@@ -508,5 +508,9 @@
 	"cpuCompositor": {
 		"notice": "Działa bez zgodnej karty graficznej — renderowanie na procesorze, więc odtwarzanie jest wolniejsze.",
 		"exportWarning": "Brak zgodnej karty graficznej: ten eksport działa na procesorze i potrwa znacznie dłużej niż zwykle."
+	},
+	"voiceCleanup": {
+		"nothingFound": "No fillers or long pauses found in the transcript",
+		"done": "Cut {{count}} spots, about {{seconds}}s shorter"
 	}
 }

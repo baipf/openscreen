@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "لم يتم اكتشاف كلام",
 		"smartCutsFailed": "فشل النسخ — أعد المحاولة من قسم الوسائط",
 		"addAudioTooltip": "إضافة صوت",
-		"addedWord": "كلمة مضافة: \"{{word}}\" — لا صوت خلفها"
+		"addedWord": "كلمة مضافة: \"{{word}}\" — لا صوت خلفها",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "إضافة تعليق صوتي",

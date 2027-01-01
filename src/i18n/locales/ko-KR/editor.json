@@ -508,5 +508,9 @@
 	"cpuCompositor": {
 		"notice": "호환되는 GPU가 없어 CPU로 렌더링합니다. 재생이 느려집니다.",
 		"exportWarning": "호환되는 GPU가 없습니다. 이 내보내기는 CPU에서 실행되며 평소보다 훨씬 오래 걸립니다."
+	},
+	"voiceCleanup": {
+		"nothingFound": "No fillers or long pauses found in the transcript",
+		"done": "Cut {{count}} spots, about {{seconds}}s shorter"
 	}
 }

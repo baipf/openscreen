@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "Nie wykryto mowy",
 		"smartCutsFailed": "Transkrypcja nie powiodła się — ponów ją z sekcji Multimedia",
 		"addAudioTooltip": "Dodaj dźwięk",
-		"addedWord": "Dodano słowo: „{{word}}” — nie ma pod nim dźwięku"
+		"addedWord": "Dodano słowo: „{{word}}” — nie ma pod nim dźwięku",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "Dodaj lektora",

@@ -508,5 +508,9 @@
 	"cpuCompositor": {
 		"notice": "Aucun GPU compatible — rendu sur CPU, la lecture est donc plus lente.",
 		"exportWarning": "Aucun GPU compatible : cet export tourne sur CPU et sera beaucoup plus long que d'habitude."
+	},
+	"voiceCleanup": {
+		"nothingFound": "No fillers or long pauses found in the transcript",
+		"done": "Cut {{count}} spots, about {{seconds}}s shorter"
 	}
 }

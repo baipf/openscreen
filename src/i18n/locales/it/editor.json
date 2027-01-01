@@ -508,5 +508,9 @@
 	"cpuCompositor": {
 		"notice": "Nessuna GPU compatibile: il rendering avviene sulla CPU, quindi la riproduzione è più lenta.",
 		"exportWarning": "Nessuna GPU compatibile: questa esportazione viene eseguita sulla CPU e richiederà molto più tempo del solito."
+	},
+	"voiceCleanup": {
+		"nothingFound": "No fillers or long pauses found in the transcript",
+		"done": "Cut {{count}} spots, about {{seconds}}s shorter"
 	}
 }

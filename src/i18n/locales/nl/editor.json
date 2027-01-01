@@ -508,5 +508,9 @@
 	"cpuCompositor": {
 		"notice": "Zonder compatibele GPU: renderen op de CPU, dus het afspelen is trager.",
 		"exportWarning": "Geen compatibele GPU: deze export draait op de CPU en duurt veel langer dan normaal."
+	},
+	"voiceCleanup": {
+		"nothingFound": "No fillers or long pauses found in the transcript",
+		"done": "Cut {{count}} spots, about {{seconds}}s shorter"
 	}
 }

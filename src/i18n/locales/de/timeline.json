@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "Keine Sprache erkannt",
 		"smartCutsFailed": "Transkription fehlgeschlagen — starte sie unter „Medien“ neu",
 		"addAudioTooltip": "Audio hinzufügen",
-		"addedWord": "Wort hinzugefügt: „{{word}}“ — kein Audio dahinter"
+		"addedWord": "Wort hinzugefügt: „{{word}}“ — kein Audio dahinter",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "Voiceover hinzufügen",

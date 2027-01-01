@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "No speech detected",
 		"smartCutsFailed": "Transcription failed — retry it from Media",
 		"addAudioTooltip": "Add audio",
-		"addedWord": "Added word: \"{{word}}\" — no audio behind it"
+		"addedWord": "Added word: \"{{word}}\" — no audio behind it",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "Add voiceover",

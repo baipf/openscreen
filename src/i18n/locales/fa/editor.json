@@ -64,7 +64,7 @@
 		"newProjectButton": "وارد کردن ویدیو",
 		"importVideoButton": "وارد کردن ویدیو",
 		"loadProjectButton": "باز کردن پروژه",
-		"supportedFormats": "\u2067قالب‌های پشتیبانی‌شده · MP4, MOV, WebM, MKV, AVI, M4V, WMV\u2069",
+		"supportedFormats": "⁧قالب‌های پشتیبانی‌شده · MP4, MOV, WebM, MKV, AVI, M4V, WMV⁩",
 		"dragDropHint": "یا پروژه‌ای ذخیره‌شده را اینجا رها کنید",
 		"dropOverlay": "فایل پروژه را رها کنید تا باز شود",
 		"dropErrors": {
@@ -508,5 +508,9 @@
 	"cpuCompositor": {
 		"notice": "چون GPU سازگار در دسترس نیست، رندر با CPU انجام می‌شود و پخش کندتر است.",
 		"exportWarning": "GPU سازگار در دسترس نیست. خروجی با CPU گرفته می‌شود و خیلی بیشتر از معمول طول می‌کشد."
+	},
+	"voiceCleanup": {
+		"nothingFound": "No fillers or long pauses found in the transcript",
+		"done": "Cut {{count}} spots, about {{seconds}}s shorter"
 	}
 }

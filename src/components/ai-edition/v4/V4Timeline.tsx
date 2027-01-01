@@ -656,6 +656,7 @@ export function V4Timeline({
 	onTogglePlay,
 	onEditClip,
 	onAddVoiceover,
+	onVoiceCleanup,
 	onAnnotationRowCountChange,
 }: {
 	tl: TimelineApi;
@@ -675,6 +676,10 @@ export function V4Timeline({
 	/** Opens the voiceover recorder. Shell-level like the clip editor: the
 	 *  dialog owns the microphone and the shell owns the transport. */
 	onAddVoiceover: () => void;
+	/** One-click voiceover cleanup: cuts fillers (嗯/呃/um…) and long pauses
+	 *  from the transcript, no AI in the loop. Shell-level like the clip editor.
+	 *  Absent where the recording-menu UI isn't shown. */
+	onVoiceCleanup?: () => void;
 	/** Exact rendered annotation row count, including the current drag preview. */
 	onAnnotationRowCountChange?: (rowCount: number) => void;
 }) {
@@ -2172,6 +2177,26 @@ export function V4Timeline({
 												<span style={{ fontWeight: 600 }}>{t("toolbar.automaticZooms")}</span>
 												<span style={{ fontSize: 12, color: "var(--muted)" }}>
 													{t("toolbar.automaticZoomsHint")}
+												</span>
+											</span>
+										</button>
+										<button
+											type="button"
+											className={styles.recMenuRow}
+											onClick={onVoiceCleanup}
+											disabled={smartCutsBlocked || !onVoiceCleanup}
+											title={
+												transcriptGate.reason === "failed" ? transcriptGate.message : undefined
+											}
+											style={
+												smartCutsBlocked ? { opacity: 0.55, cursor: "not-allowed" } : undefined
+											}
+										>
+											<Scissors size={16} style={{ flexShrink: 0 }} />
+											<span style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+												<span style={{ fontWeight: 600 }}>{t("toolbar.voiceCleanup")}</span>
+												<span style={{ fontSize: 12, color: "var(--muted)" }}>
+													{t("toolbar.voiceCleanupHint")}
 												</span>
 											</span>
 										</button>

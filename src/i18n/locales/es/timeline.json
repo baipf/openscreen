@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "No se detectó voz",
 		"smartCutsFailed": "La transcripción falló: reinténtala desde Medios",
 		"addAudioTooltip": "Añadir audio",
-		"addedWord": "Palabra añadida: «{{word}}» — sin audio detrás"
+		"addedWord": "Palabra añadida: «{{word}}» — sin audio detrás",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "Añadir voz en off",

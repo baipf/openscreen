@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "Aucune parole détectée",
 		"smartCutsFailed": "Échec de la transcription — relancez-la depuis Médias",
 		"addAudioTooltip": "Ajouter un audio",
-		"addedWord": "Mot ajouté : « {{word}} » — aucun son derrière"
+		"addedWord": "Mot ajouté : « {{word}} » — aucun son derrière",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "Ajouter une voix off",

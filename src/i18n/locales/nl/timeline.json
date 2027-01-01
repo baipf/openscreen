@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "Geen spraak gedetecteerd",
 		"smartCutsFailed": "Transcriptie mislukt. Probeer opnieuw via Media",
 		"addAudioTooltip": "Audio toevoegen",
-		"addedWord": "Woord toegevoegd: “{{word}}”. Er zit geen audio achter"
+		"addedWord": "Woord toegevoegd: “{{word}}”. Er zit geen audio achter",
+		"voiceCleanup": "Voiceover one-click cut",
+		"voiceCleanupHint": "Cut fillers and long pauses from the transcript"
 	},
 	"audio": {
 		"addVoiceover": "Voice-over toevoegen",

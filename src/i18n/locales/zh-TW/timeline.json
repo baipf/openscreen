@@ -96,7 +96,9 @@
 		"smartCutsNoSpeech": "未偵測到語音",
 		"smartCutsFailed": "轉錄失敗 — 請在「媒體」中重試",
 		"addAudioTooltip": "新增音訊",
-		"addedWord": "已加入的字詞：「{{word}}」— 背後沒有聲音"
+		"addedWord": "已加入的字詞：「{{word}}」— 背後沒有聲音",
+		"voiceCleanup": "口播一键剪",
+		"voiceCleanupHint": "识别口癖与长停顿，一键剪掉"
 	},
 	"audio": {
 		"addVoiceover": "新增旁白",
