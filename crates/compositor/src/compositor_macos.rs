@@ -739,6 +739,34 @@ struct ShaderFxEntry {
     used: u64,
 }
 
+/// Metal's runtime compiler can fail transiently under a loaded host — measured
+/// on a 2014 Intel MacBook Pro where the same sources, the same device, compile
+/// fine standalone but failed once inside Electron under recording aftermath
+/// memory pressure ("Compilation failed" with no line info). The compiler is
+/// not deterministic there, so every runtime compile goes through this: up to
+/// four attempts with growing backoff, and a label naming the failing unit.
+fn compile_library_with_retry(
+	device: &metal::Device,
+	source: &str,
+	label: &str,
+) -> Result<metal::Library> {
+	let mut last_err: Option<anyhow::Error> = None;
+	for attempt in 0..4u32 {
+		match device.new_library_with_source(source, &metal::CompileOptions::new()) {
+			Ok(lib) => return Ok(lib),
+			Err(e) => {
+				last_err = Some(anyhow!("MTLDevice::new_library_with_source ({label}) : {e}"));
+				if attempt < 3 {
+					std::thread::sleep(std::time::Duration::from_millis(
+						1500 * (attempt as u64 + 1),
+					));
+				}
+			}
+		}
+	}
+	Err(last_err.expect("retry loop ran at least once"))
+}
+
 /// Combien d'effets compilés le compositeur garde. Un agent qui itère en crée un par version.
 const SHADER_FX_CACHE: usize = 64;
 
@@ -796,9 +824,25 @@ fn make_pipeline_with_constants(
         ca.set_source_alpha_blend_factor(src);
         ca.set_destination_alpha_blend_factor(dst);
     }
-    device
-        .new_render_pipeline_state(&desc)
-        .map_err(|e| anyhow!("new_render_pipeline_state({vs}+{fs}) : {e}"))
+	let mut last_err: Option<anyhow::Error> = None;
+	let mut ps: Option<metal::RenderPipelineState> = None;
+	for attempt in 0..4u32 {
+		match device.new_render_pipeline_state(&desc) {
+			Ok(state) => {
+				ps = Some(state);
+				break;
+			}
+			Err(e) => {
+				last_err = Some(anyhow!("new_render_pipeline_state({vs}+{fs}) : {e}"));
+				if attempt < 3 {
+					std::thread::sleep(std::time::Duration::from_millis(
+						1500 * (attempt as u64 + 1),
+					));
+				}
+			}
+		}
+	}
+	ps.ok_or_else(|| last_err.expect("retry loop ran at least once"))
 }
 
 impl Compositor {
@@ -835,9 +879,7 @@ impl Compositor {
 
         // --- Compilation MSL ---
         let msl_source = include_str!("shaders.metal");
-        let library = device
-            .new_library_with_source(msl_source, &metal::CompileOptions::new())
-            .map_err(|e| anyhow!("MTLDevice::new_library_with_source a échoué : {e}"))?;
+        let library = compile_library_with_retry(device, msl_source, "principal")?;
 
         let pipeline_main = make_pipeline(
             device,
@@ -879,9 +921,8 @@ impl Compositor {
             metal::MTLPixelFormat::RGBA8Unorm,
             Blend::Add,
         )?;
-        let library_models = device
-            .new_library_with_source(&msl_source_with_models(), &metal::CompileOptions::new())
-            .map_err(|e| anyhow!("MTLDevice::new_library_with_source (modèles) a échoué : {e}"))?;
+        let library_models =
+            compile_library_with_retry(device, &msl_source_with_models(), "modèles")?;
         let pipeline_main_models = make_pipeline(
             device,
             &library_models,
@@ -1341,11 +1382,11 @@ impl Compositor {
         if let Some(p) = self.pipeline_device_frame.borrow().as_ref() {
             return Ok(p.clone());
         }
-        let lib = self
-            .gpu
-            .device
-            .new_library_with_source(&msl_source_device_only(), &metal::CompileOptions::new())
-            .map_err(|e| anyhow!("MTLDevice::new_library_with_source (device_frame) : {e}"))?;
+        let lib = compile_library_with_retry(
+            &self.gpu.device,
+            &msl_source_device_only(),
+            "device_frame",
+        )?;
         let p = make_pipeline(
             &self.gpu.device,
             &lib,
@@ -1374,14 +1415,11 @@ impl Compositor {
             if let Some(l) = slot.as_ref() {
                 l.clone()
             } else {
-                let l = self
-                    .gpu
-                    .device
-                    .new_library_with_source(
-                        &msl_source_cursor_specialized(),
-                        &metal::CompileOptions::new(),
-                    )
-                    .map_err(|e| anyhow!("MTLDevice::new_library_with_source (cursor_model) : {e}"))?;
+                let l = compile_library_with_retry(
+                    &self.gpu.device,
+                    &msl_source_cursor_specialized(),
+                    "cursor_model",
+                )?;
                 *slot = Some(l.clone());
                 l
             }

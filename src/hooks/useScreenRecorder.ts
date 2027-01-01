@@ -21,7 +21,7 @@ import {
 } from "@/lib/nativeWindowsRecording";
 import type { CursorCaptureMode, RecordedVideoAssetInput } from "@/lib/recordingSession";
 import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
-import { canRecordMicrophone } from "@/utils/platformUtils";
+import { canRecordMicrophone, canRecordSckMicrophone } from "@/utils/platformUtils";
 import { createRecorderHandle, type RecorderHandle } from "./recorderHandle";
 import {
 	DEFAULT_WEBCAM_QUALITY,
@@ -1575,7 +1575,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			// streaming channel the webcam uses. The finalizer muxes it into the
 			// screen take with ffmpeg (-c:v copy, no re-encode), so the editor,
 			// transcription and transcript-driven cuts all see one normal recording.
-			const nativeMicUsable = recordMicrophone && canRecordMicrophone();
+			// The SCK mic is macOS 15+ only: below 15 the browser recorder started
+			// in the next block owns the voice track, and the native request must
+			// carry `microphone.enabled: false` (a true there makes the helper
+			// record nothing AND skips the browser recorder — #bai-mic-gate).
+			const nativeMicUsable = recordMicrophone && canRecordSckMicrophone();
 			if (recordMicrophone && !nativeMicUsable) {
 				try {
 					const micStream = await navigator.mediaDevices.getUserMedia({

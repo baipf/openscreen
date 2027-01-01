@@ -44,3 +44,15 @@ export function canRecordMicrophone(): boolean {
 	// offered on every macOS the app supports.
 	return true;
 }
+
+/** Whether the NATIVE ScreenCaptureKit helper can take the microphone. This is
+ *  a macOS 15 API — on 12–14 the renderer-side browser recorder owns the voice
+ *  track instead. Keep this separate from {@link canRecordMicrophone}: that one
+ *  gates the UI (mic offered everywhere), this one gates the native request
+ *  (sending `microphone.enabled: true` to the helper on 12–14 makes it record
+ *  no voice and — worse — makes the take skip the browser recorder entirely). */
+export function canRecordSckMicrophone(): boolean {
+	if (getPlatform() !== "darwin") return true;
+	const major = Number.parseInt(window.electronAPI?.getSystemVersion?.() ?? "", 10);
+	return Number.isNaN(major) || major >= 15;
+}
