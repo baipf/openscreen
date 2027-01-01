@@ -59,6 +59,7 @@ const CHROME_MEDIA_SOURCE = "desktop";
 const RECORDING_FILE_PREFIX = "recording-";
 const VIDEO_FILE_EXTENSION = ".webm";
 const WEBCAM_FILE_SUFFIX = "-webcam";
+const MIC_FILE_SUFFIX = "-mic";
 
 /**
  * The cursor mode a BROWSER-pipeline take can actually honour, which is not always the
@@ -144,6 +145,14 @@ type NativeMacRecordingHandle = {
 	 * recorded via the browser sidecar for this session.
 	 */
 	webcamOffsetMs: number | null;
+	/**
+	 * Same head-start semantics as `webcamOffsetMs`, but for the renderer-recorded
+	 * microphone track: on macOS 12–14 the helper cannot record the mic (the SCK
+	 * microphone path is a macOS 15 API, see `canRecordMicrophone`), so the take's
+	 * voice is captured browser-side and muxed into the screen file at finalize.
+	 * `null` when no browser-side mic track was recorded.
+	 */
+	micOffsetMs: number | null;
 };
 
 type NativeLinuxRecordingHandle = {
@@ -408,6 +417,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 	const screenRecorder = useRef<RecorderHandle | null>(null);
 	const webcamRecorder = useRef<RecorderHandle | null>(null);
+	const micRecorder = useRef<RecorderHandle | null>(null);
+	const nativeMicStream = useRef<MediaStream | null>(null);
 	const nativeWindowsRecording = useRef<NativeWindowsRecordingHandle | null>(null);
 	const nativeMacRecording = useRef<NativeMacRecordingHandle | null>(null);
 	const startingNativeMacRecordingId = useRef<number | null>(null);
@@ -889,6 +900,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			if (activeWebcamRecorder && webcamRecorder.current === activeWebcamRecorder) {
 				webcamRecorder.current = null;
 			}
+			const activeMicRecorder = micRecorder.current;
+			if (micRecorder.current) {
+				micRecorder.current = null;
+			}
+			// Same head-start trim as the webcam clip: the browser-side mic recorder
+			// starts before the helper's screen capture truly begins.
+			const micOffsetMs = activeNativeRecording.micOffsetMs ?? null;
 			// The webcam MediaRecorder started before the native recording did (see
 			// webcamOffsetMs on NativeMacRecordingHandle), so its real content is
 			// longer than the screen's active `duration` by that same head start.
@@ -917,6 +935,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			};
 
 			let webcamSaved = false;
+			let micSaved = false;
 			let handedOver = false;
 			try {
 				const result = await window.electronAPI.stopNativeMacRecording(discard);
@@ -934,6 +953,43 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					// of (issue #252).
 					clearNativeRecordingState();
 					return true;
+				}
+
+				// Mux the browser-recorded mic track into the screen file BEFORE the
+				// webcam attachment below, so the stored session and the editor both
+				// see the final media. macOS 12–14 takes only: elsewhere the helper
+				// recorded the mic natively and there is no sidecar track.
+				if (activeMicRecorder && result.path) {
+					try {
+						if (activeMicRecorder.recorder.state !== "inactive") {
+							activeMicRecorder.recorder.stop();
+						}
+						const micBlob = await activeMicRecorder.recordedBlobPromise;
+						const mixResult = await window.electronAPI.mixMicIntoNativeMacRecording({
+							screenVideoPath: result.path,
+							mic: {
+								fileName: `${RECORDING_FILE_PREFIX}${activeNativeRecording.recordingId}${MIC_FILE_SUFFIX}${VIDEO_FILE_EXTENSION}`,
+								// A streamed take resolves an empty blob (bytes are on disk);
+								// only a streaming failure carries the in-memory buffer here.
+								videoData: activeMicRecorder.isStreaming()
+									? new ArrayBuffer(0)
+									: await micBlob.arrayBuffer(),
+							},
+							...(typeof micOffsetMs === "number" ? { micOffsetMs } : {}),
+						});
+						if (!mixResult.success) {
+							console.error(
+								"Failed to mix microphone into native macOS recording:",
+								mixResult.error,
+							);
+							toast.error("Microphone not saved. The screen recording was kept.");
+						} else {
+							micSaved = true;
+						}
+					} catch (micError) {
+						console.error("Failed to mix microphone into native macOS recording:", micError);
+						toast.error("Microphone not saved. The screen recording was kept.");
+					}
 				}
 
 				if (webcamResult.asset && result.path) {
@@ -986,6 +1042,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				if (activeWebcamRecorder && !webcamSaved) {
 					await activeWebcamRecorder.discard().catch(() => undefined);
 				}
+				if (activeMicRecorder && !micSaved) {
+					await activeMicRecorder.discard().catch(() => undefined);
+				}
+				// The mic stream is owned by this hook (not the shared webcam preview),
+				// so its tracks stop here regardless of how the take ended.
+				nativeMicStream.current?.getTracks().forEach((track) => track.stop());
+				nativeMicStream.current = null;
 				if (discardRecordingId.current === activeNativeRecording.recordingId) {
 					discardRecordingId.current = null;
 				}
@@ -1429,6 +1492,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	) => {
 		// Out here so the `finally` sees it: a recorder not handed over to a take is discarded.
 		let nativeWebcamRecorder: RecorderHandle | null = null;
+		let nativeMicRecorder: RecorderHandle | null = null;
+		let nativeMicRecorderStartedAtMs: number | null = null;
 		try {
 			const platform = window.electronAPI.getPlatform();
 			if (platform !== "darwin") {
@@ -1503,6 +1568,31 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			if (!isCountdownRunActive(countdownRunToken)) {
 				return true;
 			}
+			// macOS 12–14 have no ScreenCaptureKit microphone (the SCK mic path is a
+			// macOS 15 API; see canRecordMicrophone), so on those systems the take's
+			// voice is recorded right here instead: an audio-only MediaRecorder in the
+			// renderer, streamed to disk beside the screen file through the same
+			// streaming channel the webcam uses. The finalizer muxes it into the
+			// screen take with ffmpeg (-c:v copy, no re-encode), so the editor,
+			// transcription and transcript-driven cuts all see one normal recording.
+			const nativeMicUsable = recordMicrophone && canRecordMicrophone();
+			if (recordMicrophone && !nativeMicUsable) {
+				try {
+					const micStream = await navigator.mediaDevices.getUserMedia({
+						audio: microphoneDeviceId ? { deviceId: { exact: microphoneDeviceId } } : true,
+					});
+					nativeMicStream.current = micStream;
+					nativeMicRecorderStartedAtMs = performance.now();
+					nativeMicRecorder = createRecorderHandle(
+						micStream,
+						{ mimeType: "audio/webm;codecs=opus" },
+						`${RECORDING_FILE_PREFIX}${activeRecordingId}${MIC_FILE_SUFFIX}${VIDEO_FILE_EXTENSION}`,
+					);
+				} catch (micError) {
+					console.warn("Renderer-side microphone capture unavailable:", micError);
+					nativeMicStream.current = null;
+				}
+			}
 			const request: NativeMacRecordingRequest = {
 				schemaVersion: 1,
 				recordingId: activeRecordingId,
@@ -1526,7 +1616,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 						enabled: systemAudioEnabled,
 					},
 					microphone: {
-						enabled: recordMicrophone,
+						// False below macOS 15 even when the user asked for the mic: the
+						// helper's SCK microphone cannot run there, and the browser-side
+						// recorder started above owns the voice track instead.
+						enabled: nativeMicUsable,
 						deviceId: microphoneDeviceId,
 						deviceName: microphoneDeviceName,
 						// Boosted only over system audio, like the Windows request above.
@@ -1580,6 +1673,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			// electron/ipc/handlers.ts), so this is a reliable proxy for the native
 			// recording's real t=0 in the same clock the webcam timestamp used above.
 			const nativeRecordingConfirmedStartedAtMs = performance.now();
+			const nativeMicOffsetMs = webcamOffsetMsFrom(
+				nativeMicRecorder,
+				nativeMicRecorderStartedAtMs,
+				nativeRecordingConfirmedStartedAtMs,
+			);
 			recordingId.current = result.recordingId;
 			nativeMacRecording.current = {
 				recordingId: result.recordingId,
@@ -1590,9 +1688,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					nativeWebcamRecorderStartedAtMs,
 					nativeRecordingConfirmedStartedAtMs,
 				),
+				micOffsetMs: nativeMicOffsetMs,
 			};
 			webcamRecorder.current = nativeWebcamRecorder;
 			nativeWebcamRecorder = null;
+			micRecorder.current = nativeMicRecorder;
+			nativeMicRecorder = null;
 			accumulatedDurationMs.current = 0;
 			// From the file's first frame, not from this reply, so the timer reads what the
 			// file holds however late the reply arrives (#901).
@@ -1609,6 +1710,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		} finally {
 			startingNativeMacRecordingId.current = null;
 			if (nativeWebcamRecorder) discardUnstartedRecorder(nativeWebcamRecorder);
+			if (nativeMicRecorder) {
+				discardUnstartedRecorder(nativeMicRecorder);
+				nativeMicStream.current?.getTracks().forEach((track) => track.stop());
+				nativeMicStream.current = null;
+			}
 		}
 	};
 

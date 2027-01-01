@@ -721,6 +721,18 @@ type AttachNativeMacWebcamRecordingInput = {
 	webcamOffsetMs?: number;
 };
 
+type MixMicIntoNativeMacRecordingInput = {
+	screenVideoPath?: string;
+	/** The renderer-recorded mic track, streamed to disk or buffered in memory. */
+	mic?: RecordedVideoAssetInput;
+	/**
+	 * Milliseconds the mic recorder started before the native screen capture truly
+	 * began (same head-start semantics as webcamOffsetMs). The mux shifts the mic
+	 * input by this amount so voice and screen align.
+	 */
+	micOffsetMs?: number;
+};
+
 let selectedSource: SelectedSource | null = null;
 let selectedDesktopSource: DesktopCapturerSource | null = null;
 let lastEnumeratedSources = new Map<string, DesktopCapturerSource>();
@@ -4336,6 +4348,121 @@ export function registerIpcHandlers(
 				return { success: false, error: "Native Linux webcam attachment requires Linux." };
 			}
 			return attachNativeWebcamRecording("Linux", payload);
+		},
+	);
+
+	/**
+	 * Muxes the renderer-recorded microphone track into a natively-recorded screen
+	 * video, in place.
+	 *
+	 * macOS 12–14 only: the ScreenCaptureKit microphone is a macOS 15 API, so on
+	 * those systems the take's voice is captured browser-side (audio-only
+	 * MediaRecorder streamed to disk) and folded into the screen file here at
+	 * finalize. `-c:v copy` means no video re-encode — a 10-minute 1080p take
+	 * mixes in seconds, and the editor, transcription and transcript-driven cuts
+	 * downstream all see one ordinary recording with voice on it.
+	 *
+	 * Screen files on macOS 12 carry no audio track (SCK system audio is 13.0+),
+	 * so the common case is a straight add. If a system-audio track somehow
+	 * exists, the two are amixed instead of silently dropping one.
+	 */
+	ipcMain.handle(
+		"mix-mic-into-native-mac-recording",
+		async (_, payload: MixMicIntoNativeMacRecordingInput) => {
+			if (process.platform !== "darwin") {
+				return { success: false, error: "Microphone mixing requires macOS." };
+			}
+			try {
+				const ffmpeg = resolveFfmpeg();
+				if (!ffmpeg) {
+					return { success: false, error: "OpenScreen found no ffmpeg to mix audio with." };
+				}
+
+				const screenVideoPath = normalizeVideoSourcePath(payload.screenVideoPath);
+				if (!screenVideoPath || !isPathWithinDir(screenVideoPath, RECORDINGS_DIR)) {
+					return { success: false, error: "Microphone mixing requires a recording output path." };
+				}
+				await fs.access(screenVideoPath, fsConstants.W_OK);
+
+				if (!payload.mic?.fileName) {
+					return { success: false, error: "Microphone mixing is missing audio data." };
+				}
+				const micPath = resolveRecordingOutputPath(payload.mic.fileName);
+				const micStreamed = await finalizeRecordingFile(
+					recordingStreams,
+					payload.mic.fileName,
+					micPath,
+					payload.mic.videoData,
+				);
+				if (!micStreamed && !(payload.mic.videoData && payload.mic.videoData.byteLength > 0)) {
+					return { success: false, error: "Microphone mixing is missing audio data." };
+				}
+
+				// `ffmpeg -i <file>` writes its stream inventory to stderr and exits
+				// non-zero (no output requested) — the probe, not an error.
+				const probe = await runProcess(ffmpeg, ["-i", screenVideoPath]);
+				const hasScreenAudio = /\bAudio:/.test(probe.stderr);
+
+				// Positive micOffsetMs = the mic started early; shift it later to align.
+				const offsetSec = Math.max(0, (payload.micOffsetMs ?? 0) / 1000);
+				const offsetArgs = offsetSec > 0 ? ["-itsoffset", offsetSec.toFixed(3)] : [];
+
+				const mixedPath = path.join(
+					path.dirname(screenVideoPath),
+					`${path.parse(screenVideoPath).name}.mixing.mp4`,
+				);
+				const args = hasScreenAudio
+					? [
+							"-i",
+							screenVideoPath,
+							...offsetArgs,
+							"-i",
+							micPath,
+							"-filter_complex",
+							"[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=0[aout]",
+							"-map",
+							"0:v:0",
+							"-map",
+							"[aout]",
+							"-c:v",
+							"copy",
+							"-c:a",
+							"aac",
+							"-b:a",
+							"192k",
+							mixedPath,
+						]
+					: [
+							...offsetArgs,
+							"-i",
+							micPath,
+							"-i",
+							screenVideoPath,
+							"-map",
+							"1:v:0",
+							"-map",
+							"0:a:0",
+							"-c:v",
+							"copy",
+							"-c:a",
+							"aac",
+							"-b:a",
+							"192k",
+							mixedPath,
+						];
+				const mix = await runProcess(ffmpeg, ["-y", ...args]);
+				if (mix.code !== 0) {
+					await fs.unlink(mixedPath).catch(() => undefined);
+					return { success: false, error: mix.stderr.split("\n").slice(-4).join("\n") };
+				}
+				await fs.rename(mixedPath, screenVideoPath);
+				// The sidecar has served its purpose; keep the recordings dir clean.
+				await fs.unlink(micPath).catch(() => undefined);
+				return { success: true, path: screenVideoPath };
+			} catch (error) {
+				console.error("Failed to mix microphone into native macOS recording:", error);
+				return { success: false, error: error instanceof Error ? error.message : String(error) };
+			}
 		},
 	);
 

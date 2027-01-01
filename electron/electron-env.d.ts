@@ -245,6 +245,15 @@ interface Window {
 			message?: string;
 			error?: string;
 		}>;
+		mixMicIntoNativeMacRecording: (payload: {
+			screenVideoPath: string;
+			mic: import("../src/lib/recordingSession").RecordedVideoAssetInput;
+			micOffsetMs?: number;
+		}) => Promise<{
+			success: boolean;
+			path?: string;
+			error?: string;
+		}>;
 		isNativeLinuxCaptureAvailable: () => Promise<{
 			success: boolean;
 			available: boolean;

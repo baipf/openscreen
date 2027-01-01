@@ -36,7 +36,11 @@ export const isMac = (): boolean => getPlatform() === "darwin";
  * when it records without the microphone.
  */
 export function canRecordMicrophone(): boolean {
-	if (getPlatform() !== "darwin") return true;
-	const major = Number.parseInt(window.electronAPI?.getSystemVersion?.() ?? "", 10);
-	return Number.isNaN(major) || major >= 15;
+	// This used to answer "does the native ScreenCaptureKit mic path work", which
+	// is macOS 15+ only, and 12–14 tooks offered no microphone at all (issue #700's
+	// hard disable). The renderer-side fallback changed that: below 15 the take's
+	// mic is captured with a browser MediaRecorder and muxed into the screen file
+	// at finalize (see micRecorder in useScreenRecorder), so a microphone can be
+	// offered on every macOS the app supports.
+	return true;
 }
