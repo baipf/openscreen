@@ -144,6 +144,16 @@ interface WhisperJsonResponse {
 	speech?: Array<{ start?: number | string; end?: number | string }>;
 }
 
+/**
+ * Readiness budget for the helper's HTTP server. Measured on a 2014 Intel
+ * MacBook Pro (spinning HDD): CPU init of the small q8_0 model — read it,
+ * build the DTW tables, allocate ~330MB of compute buffers — took 31s, one
+ * second past the old 30s probe. `exitedBeforeReady` still rejects
+ * immediately for a real crash, so a bigger budget here only buys time for
+ * genuinely slow disks, never masks a dead helper.
+ */
+const STT_READY_TIMEOUT_MS = 120_000;
+
 export class WhisperServerManager {
 	private process: WhisperChild | null = null;
 	private shuttingDown = false;
@@ -180,7 +190,7 @@ export class WhisperServerManager {
 	/** Check the server's HTTP root for a 200; resolves once responsive. */
 	private static async pollUntilReady(
 		baseUrl: string,
-		timeoutMs = 30_000,
+		timeoutMs = STT_READY_TIMEOUT_MS,
 		shouldContinue: () => boolean = () => true,
 	): Promise<void> {
 		const deadline = Date.now() + timeoutMs;
@@ -381,7 +391,7 @@ export class WhisperServerManager {
 				await Promise.race([
 					WhisperServerManager.pollUntilReady(
 						`http://127.0.0.1:${port}`,
-						30_000,
+						STT_READY_TIMEOUT_MS,
 						() => this.process === child,
 					),
 					exitedBeforeReady,

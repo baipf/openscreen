@@ -41,7 +41,7 @@ const CRATES_DIR = path.join(ROOT, "crates");
 // Note this is NOT a loader version gate: dyld does not refuse a dylib whose minos exceeds
 // the running OS (verified). Setting it is what makes the LINKER enforce macOS 12 symbol
 // availability, which is the thing that actually breaks at load time. See issue #515.
-const MACOS_DEPLOYMENT_TARGET = "13.0";
+const MACOS_DEPLOYMENT_TARGET = "12.0";
 
 const VERSION = "8.1.2";
 const TARBALL_SHA256 = "464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c";
@@ -247,6 +247,13 @@ run(
 		"--disable-sdl2",
 		"--disable-lzma",
 		"--enable-videotoolbox",
+		// vf_transpose_vt calls VTPixelRotationSessionCreate/Invalidate/RotateImage,
+		// which exist only from macOS 13 — on 12 the dyld load of libavfilter dies on
+		// them and the compositor-view preview falls back to no-op (black editor).
+		// Nothing outside the filter references them (nm/dlsym sweep over the vendored
+		// tree), and nothing in the app names the filter, so dropping it is safe;
+		// the CPU transpose filter remains.
+		"--disable-filter=transpose_vt",
 		"--enable-audiotoolbox",
 		"--disable-x86asm",
 		`--arch=${process.arch === "arm64" ? "arm64" : "x86_64"}`,
