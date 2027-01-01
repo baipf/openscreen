@@ -4,14 +4,17 @@ import PackageDescription
 
 let package = Package(
 	name: "OpenScreenScreenCaptureKitHelper",
-	// macOS 13 is DELIBERATE, and it is the same number the app declares in
+	// macOS 12.3 is DELIBERATE for this fork, and it matches the number the app declares in
 	// electron-builder.json5 (`mac.minimumSystemVersion`) and promises in the README.
 	// Those three must move together; scripts/check-macos-deployment-target.test.mjs
 	// asserts this one never rises above what the app declares.
 	//
-	// It has to be at least 13 regardless: ScreenCaptureRecorder is
-	// `@available(macOS 13.0, *)` and its main() hard-guards `#available(macOS 13.0, *)`,
-	// because SCStream's usable surface starts there.
+	// 12.3 is the first release that ships ScreenCaptureKit at all (SCStream, SCContentFilter,
+	// SCShareableContent). Everything ScreenCaptureKit added later is runtime-gated in the
+	// sources: system audio fields (`capturesAudio` and friends) are 13.0, the per-window
+	// filter (`SCContentFilter(desktopIndependentWindow:)`) is 13.0 with a display-including
+	// fallback, the microphone capture is 14.0+, the Core Audio tap is 14.2+ and Apple's
+	// source picker is 15.2+ — each of those degrades or switches path on older systems.
 	//
 	// What this block is NOT allowed to become is higher than the declared floor, which is
 	// how #515 happened. The floor was set here when ScreenCaptureKit was the only target;
@@ -23,7 +26,7 @@ let package = Package(
 	// the helper died in dyld before it could speak — which the app reported to the user as
 	// a denied Accessibility grant.
 	platforms: [
-		.macOS(.v13)
+		.macOS(.v12)
 	],
 	products: [
 		.executable(

@@ -90,7 +90,7 @@ enum HelperError: Error, CustomStringConvertible {
 		case .invalidArguments:
 			return "Expected one JSON recording request argument."
 		case .unsupportedMacOS:
-			return "ScreenCaptureKit recording requires macOS 13 or newer."
+			return "ScreenCaptureKit recording requires macOS 12.3 or newer."
 		case .unsupportedFeature(let message):
 			return message
 		case .sourceNotFound(let message):
@@ -113,7 +113,7 @@ struct PickedSource {
 	let displayId: CGDirectDisplayID?
 }
 
-@available(macOS 13.0, *)
+@available(macOS 12.3, *)
 final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 	private struct CaptureTarget {
 		let filter: SCContentFilter
@@ -163,7 +163,7 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 	private let microphoneOutputTypeRawValue = 2
 	private let hostClock = CMClockGetHostTimeClock()
 	private let picked: PickedSource?
-	/// A `SystemAudioTap` (macOS 14.2+), held untyped so this class keeps its macOS 13 floor.
+	/// A `SystemAudioTap` (macOS 14.2+), held untyped so this class keeps its macOS 12.3 floor.
 	/// Sample queue only, like the microphone buffers whose arrival starts it.
 	private var systemAudioTap: AnyObject?
 	/// Sample queue only. When the tap starts anyway if the microphone has not delivered yet.
@@ -205,8 +205,18 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 	/// on Windows and in a display take, so a window take takes its audio from a stream on a
 	/// display with nothing excluded. The Screen Recording grant the window capture already
 	/// holds covers it: no new permission and no new prompt.
+	///
+	/// Fork note: ScreenCaptureKit cannot capture system audio before macOS 13
+	/// (`SCStreamConfiguration.capturesAudio` is a 13.0 addition), so on 12.3–12.x this
+	/// answers false and the take proceeds without system audio.
 	private var recordsSystemAudioFromDisplay: Bool {
-		picked == nil && request.source.type == "window" && request.audio.system.enabled
+		guard picked == nil, request.source.type == "window", request.audio.system.enabled else {
+			return false
+		}
+		if #available(macOS 13.0, *) {
+			return true
+		}
+		return false
 	}
 
 	func start() async throws {
@@ -739,9 +749,14 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 					continue
 				}
 				current = next
-				try? await stream.updateContentFilter(
-					self.displayFilter(display, in: content, excluding: next)
-				)
+				// `updateContentFilter` is a 13.0 addition in the worst case, so guard it:
+				// on 12.x the take keeps its starting filter and loses only the live
+				// notification-banner exclusion refresh.
+				if #available(macOS 13.0, *) {
+					try? await stream.updateContentFilter(
+						self.displayFilter(display, in: content, excluding: next)
+					)
+				}
 			}
 		}
 	}
@@ -785,7 +800,18 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 			let candidateDisplay = content.displays.first {
 				$0.frame.intersects(window.frame) || $0.frame.contains(CGPoint(x: window.frame.midX, y: window.frame.midY))
 			}
-			let filter = SCContentFilter(desktopIndependentWindow: window)
+			let filter: SCContentFilter
+			if #available(macOS 13.0, *) {
+				filter = SCContentFilter(desktopIndependentWindow: window)
+			} else {
+				// macOS 12.3–12.x has no per-window filter. Take the display and include
+				// only this window: the filter's content rect comes out as the window's
+				// own bounds, and anything the window does not cover stays transparent.
+				guard let hostDisplay = candidateDisplay ?? content.displays.first else {
+					throw HelperError.sourceNotFound("No ScreenCaptureKit display hosts window \(windowId).")
+				}
+				filter = SCContentFilter(display: hostDisplay, includingWindows: [window], excludingWindows: [])
+			}
 			let size = captureSize(
 				for: filter,
 				fallbackPointSize: window.frame.size,
@@ -813,10 +839,15 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 		configuration.height = 2
 		configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
 		configuration.queueDepth = 3
-		configuration.capturesAudio = true
-		configuration.sampleRate = 48_000
-		configuration.channelCount = 2
-		configuration.excludesCurrentProcessAudio = true
+		// System audio fields are macOS 13.0+; on 12.x the audio-only stream is never
+		// created (`recordsSystemAudioFromDisplay` answers false there), so the values
+		// below simply never apply before 13.
+		if #available(macOS 13.0, *) {
+			configuration.capturesAudio = true
+			configuration.sampleRate = 48_000
+			configuration.channelCount = 2
+			configuration.excludesCurrentProcessAudio = true
+		}
 		return configuration
 	}
 
@@ -841,14 +872,20 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 		// `append`, and `isCompleteFrame` reads attachments. 1.5 bytes a pixel instead of 4,
 		// times `queueDepth`.
 		configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-		configuration.colorMatrix = captureYCbCrMatrix
-		// Unset, the buffers carry the display's colour space: P3 on most Macs.
 		configuration.colorSpaceName = CGColorSpace.sRGB
-		configuration.sampleRate = 48_000
-		configuration.channelCount = 2
-		configuration.excludesCurrentProcessAudio = true
-		configuration.capturesAudio =
-			request.audio.system.enabled && !tapsSystemAudio && !recordsSystemAudioFromDisplay
+		// Everything below is macOS 13.0+: the audio fields because system audio capture
+		// itself is a 13.0 feature, `scalesToFit` and `colorMatrix` because they shipped in
+		// the same batch. On 12.x the buffer is derived from the filter (see above), the
+		// stream carries the display's default matrix, and system audio is simply absent.
+		if #available(macOS 13.0, *) {
+			configuration.scalesToFit = true
+			configuration.colorMatrix = captureYCbCrMatrix
+			configuration.sampleRate = 48_000
+			configuration.channelCount = 2
+			configuration.excludesCurrentProcessAudio = true
+			configuration.capturesAudio =
+				request.audio.system.enabled && !tapsSystemAudio && !recordsSystemAudioFromDisplay
+		}
 
 		nativeMicrophoneEnabled = false
 		guard request.audio.microphone.enabled else {
@@ -877,7 +914,12 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 			])
 		case .device(let deviceId):
 			nativeMicrophoneEnabled = true
-			configuration.capturesAudio = true
+			// `capturesAudio` is a 13.0 property; this branch only runs where the runtime
+			// selectors above exist (macOS 14+), but the deployment target is 12 so the
+			// compiler still needs the guard.
+			if #available(macOS 13.0, *) {
+				configuration.capturesAudio = true
+			}
 			configuration.setValue(true, forKey: "captureMicrophone")
 			if let deviceId {
 				configuration.setValue(deviceId, forKey: "microphoneCaptureDeviceID")
@@ -1390,7 +1432,7 @@ struct OpenScreenScreenCaptureKitHelper {
 				throw HelperError.invalidArguments
 			}
 
-			guard #available(macOS 13.0, *) else {
+			guard #available(macOS 12.3, *) else {
 				throw HelperError.unsupportedMacOS
 			}
 

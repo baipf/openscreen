@@ -106,7 +106,7 @@ Every platform has a recommended route below. On Windows that is the Microsoft S
 ### System requirements
 
 - **Windows**: version 1903+ (build 18362) with Intel 8th Gen / AMD Ryzen 2000 series or newer minimum; Windows 11 with Intel 12th Gen / Ryzen 4000 series or newer recommended
-- **macOS**: 13 (Ventura) or later — required by ScreenCaptureKit for capture
+- **macOS**: 12.3 (Monterey) or later — ScreenCaptureKit capture (fork: floor lowered from 13; system audio needs 13+, microphone needs 15+)
 - **Linux**: native X11 capture needs no ScreenCast portal; Wayland capture needs `xdg-desktop-portal` and PipeWire, and system audio needs PipeWire; recording still works without them through the browser-capture fallback, with fewer capabilities (see [Platform differences](#platform-differences))
 - **RAM**: 8 GB minimum, 16 GB recommended
 
