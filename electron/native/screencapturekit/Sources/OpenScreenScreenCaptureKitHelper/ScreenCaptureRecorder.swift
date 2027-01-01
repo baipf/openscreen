@@ -106,6 +106,7 @@ enum HelperError: Error, CustomStringConvertible {
 }
 
 /// A source chosen in Apple's system picker, kept by `PickerSession` for the takes after it.
+@available(macOS 12.3, *)
 struct PickedSource {
 	let filter: SCContentFilter
 	/// Global frame (points, top-left origin) of what was picked, for cursor mapping.
@@ -230,6 +231,18 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 			let content = try await shareableContent()
 			target = try makeCaptureTarget(from: content)
 			if recordsSystemAudioFromDisplay, let display = content.displays.first {
+				// 13.0+ only: `SCStreamOutputType.audio` is a macOS 13 case, and
+				// `recordsSystemAudioFromDisplay` already answers false below 13, so this
+				// block is unreachable there — the guard is for the compiler.
+				guard #available(macOS 13.0, *) else {
+					emit([
+						"event": "warning",
+						"code": "system-audio-unavailable",
+						"message": "System audio capture requires macOS 13 or newer.",
+					])
+					audioStream = nil
+					throw HelperError.unsupportedFeature("System audio requires macOS 13 or newer.")
+				}
 				let filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
 				let candidate = SCStream(filter: filter, configuration: makeSystemAudioStreamConfiguration(), delegate: self)
 				do {
@@ -252,7 +265,11 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 		let stream = SCStream(filter: target.filter, configuration: configuration, delegate: self)
 
 		try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
-		if request.audio.system.enabled && !tapsSystemAudio && !recordsSystemAudioFromDisplay {
+		// `SCStreamOutputType.audio` is a macOS 13 case. Below 13 the stream never
+		// captures audio (`capturesAudio` stays false), so attaching the output there
+		// would only ever deliver silence — skip it instead.
+		if #available(macOS 13.0, *),
+			request.audio.system.enabled, !tapsSystemAudio, !recordsSystemAudioFromDisplay {
 			try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: sampleQueue)
 		}
 		if nativeMicrophoneEnabled {
@@ -504,7 +521,11 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 			return
 		}
 
-		if type == .audio {
+		// `.audio` is a macOS 13 case; below 13 no audio output is ever attached, so
+		// comparing through the 12.3-safe raw value keeps the branch from compiling
+		// against a 13-only symbol while behaving identically.
+		let audioOutputType = SCStreamOutputType(rawValue: 1)
+		if type == audioOutputType {
 			audioMixer?.ingest(sampleBuffer, from: .system)
 			return
 		}
@@ -810,7 +831,9 @@ final class ScreenCaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
 				guard let hostDisplay = candidateDisplay ?? content.displays.first else {
 					throw HelperError.sourceNotFound("No ScreenCaptureKit display hosts window \(windowId).")
 				}
-				filter = SCContentFilter(display: hostDisplay, includingWindows: [window], excludingWindows: [])
+				// The 12.3 SDK's init takes no `excludingWindows:` — an included-only
+				// filter is exactly what this fallback wants anyway.
+				filter = SCContentFilter(display: hostDisplay, includingWindows: [window])
 			}
 			let size = captureSize(
 				for: filter,
