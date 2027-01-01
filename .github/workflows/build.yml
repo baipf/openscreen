@@ -498,7 +498,7 @@ jobs:
       # slow enough to be unusable, so a mislabelled DMG is a real user harm.
       - name: Verify .app architecture matches the job
         run: |
-          BIN="${{ steps.find_app.outputs.app_bundle }}/Contents/MacOS/Openscreen"
+          BIN="${{ steps.find_app.outputs.app_bundle }}/Contents/MacOS/bai-openscreen"
           if [[ "${{ matrix.arch }}" == "arm64" ]]; then EXPECTED="arm64"; else EXPECTED="x86_64"; fi
           ACTUAL="$(lipo -archs "$BIN")"
           echo "job arch=${{ matrix.arch }}  expected=${EXPECTED}  actual=${ACTUAL}"
@@ -596,8 +596,8 @@ jobs:
       - name: Verify update ZIP
         run: |
           ZIP="${{ steps.update_zip.outputs.zip_path }}"
-          unzip -l "$ZIP" | grep -q "Openscreen.app/Contents/MacOS/" \
-            || { echo "::error::${ZIP} does not contain Openscreen.app/Contents/MacOS — ditto lost the bundle root"; exit 1; }
+          unzip -l "$ZIP" | grep -q "bai-openscreen.app/Contents/MacOS/" \
+            || { echo "::error::${ZIP} does not contain bai-openscreen.app/Contents/MacOS — ditto lost the bundle root"; exit 1; }
           if [ "${{ matrix.arch }}" = "arm64" ]; then
             case "$ZIP" in
               *arm64*) ;;
