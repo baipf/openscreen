@@ -767,6 +767,67 @@ fn compile_library_with_retry(
 	Err(last_err.expect("retry loop ran at least once"))
 }
 
+/// Métallibs précompilées au build (cf. `compile_metal_metallibs` dans build.rs).
+/// Non vides seulement quand la CLI Metal était disponible au build (runners CI) ;
+/// un build local sans Xcode écrit des placeholders vides et on retombe sur la
+/// compilation à la source. `new_library_with_data` charge le bitcode sans toucher
+/// MTLCompilerService — c'est toute la raison d'être de ce chemin.
+fn embedded_metallib(variant: &str) -> Option<&'static [u8]> {
+	#[cfg(has_metal_metallibs)]
+	{
+		let bytes: &'static [u8] = match variant {
+			"principal" => include_bytes!(concat!(env!("OUT_DIR"), "/principal.metalib")),
+			"models" => include_bytes!(concat!(env!("OUT_DIR"), "/models.metalib")),
+			"device_only" => include_bytes!(concat!(env!("OUT_DIR"), "/device_only.metalib")),
+			"cursor_specialized" => {
+				include_bytes!(concat!(env!("OUT_DIR"), "/cursor_specialized.metalib"))
+			}
+			_ => &[],
+		};
+		(!bytes.is_empty()).then_some(bytes)
+	}
+	#[cfg(not(has_metal_metallibs))]
+	{
+		let _ = variant;
+		None
+	}
+}
+
+/// Le libellé de compilation → le nom de variante métallib correspondante.
+fn metallib_variant_for(label: &str) -> &'static str {
+	match label {
+		"principal" => "principal",
+		"modèles" | "models" => "models",
+		"device_frame" => "device_only",
+		"cursor_model" => "cursor_specialized",
+		_ => "",
+	}
+}
+
+/// Point d'entrée unique pour charger une bibliothèque Metal : métallib précompilée
+/// d'abord, compilation à la source avec retry sinon. `label` identifie l'unité dans
+/// les messages d'erreur ET sélectionne la métallib (cf. `metallib_variant_for`).
+fn load_library(
+	device: &metal::Device,
+	source: &str,
+	label: &str,
+) -> Result<metal::Library> {
+	let variant = metallib_variant_for(label);
+	if let Some(data) = embedded_metallib(variant) {
+		match device.new_library_with_data(data) {
+			Ok(lib) => return Ok(lib),
+			Err(e) => {
+				// Ex. métallib compilée pour un std Metal trop récent pour cet OS :
+				// on retombe sur la compilation source plutôt que d'échouer.
+				eprintln!(
+					"[compositor] métallib précompilée ({label}) refusée par cet OS ({e}) — compilation source"
+				);
+			}
+		}
+	}
+	compile_library_with_retry(device, source, label)
+}
+
 /// Combien d'effets compilés le compositeur garde. Un agent qui itère en crée un par version.
 const SHADER_FX_CACHE: usize = 64;
 
@@ -879,7 +940,7 @@ impl Compositor {
 
         // --- Compilation MSL ---
         let msl_source = include_str!("shaders.metal");
-        let library = compile_library_with_retry(device, msl_source, "principal")?;
+        let library = load_library(device, msl_source, "principal")?;
 
         let pipeline_main = make_pipeline(
             device,
@@ -922,7 +983,7 @@ impl Compositor {
             Blend::Add,
         )?;
         let library_models =
-            compile_library_with_retry(device, &msl_source_with_models(), "modèles")?;
+            load_library(device, &msl_source_with_models(), "modèles")?;
         let pipeline_main_models = make_pipeline(
             device,
             &library_models,
@@ -1382,7 +1443,7 @@ impl Compositor {
         if let Some(p) = self.pipeline_device_frame.borrow().as_ref() {
             return Ok(p.clone());
         }
-        let lib = compile_library_with_retry(
+        let lib = load_library(
             &self.gpu.device,
             &msl_source_device_only(),
             "device_frame",
@@ -1415,7 +1476,7 @@ impl Compositor {
             if let Some(l) = slot.as_ref() {
                 l.clone()
             } else {
-                let l = compile_library_with_retry(
+                let l = load_library(
                     &self.gpu.device,
                     &msl_source_cursor_specialized(),
                     "cursor_model",

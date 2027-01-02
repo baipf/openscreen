@@ -178,6 +178,14 @@ fn main() {
         #[cfg(windows)]
         compile_hlsl(&out);
     }
+
+    // L'homologue macOS : shaders.metal (+ variantes) précompilés en .metallib quand
+    // la CLI Metal est disponible (Xcode complet — runners CI). La cible macOS se
+    // construit depuis macOS (CLT ou Xcode), donc pas de garde `#[cfg(host)]` :
+    // `compile_metal_metallibs` dégrade proprement quand `xcrun -f metal` échoue.
+    if target_is_macos {
+        compile_metal_metallibs(&out);
+    }
 }
 
 /// Les shaders du compositeur Windows (`src/shaders.hlsl`), compilés ICI et embarqués en
@@ -246,6 +254,148 @@ fn compile_hlsl(out: &Path) {
         }
         std::fs::write(out.join(format!("{cso}.cso")), blob_bytes(&code.unwrap())).expect(cso);
     }
+}
+
+/// Les variantes de `src/shaders.metal` (cf. `msl_source_*` dans `compositor_macos.rs`),
+/// chacune précompilée en un `.metallib` distinct.
+const METAL_VARIANTS: &[(&str, &[&str])] = &[
+    ("principal", &[]),
+    ("models", &["LAYER_MODELS"]),
+    ("device_only", &["LAYER_MODELS", "DEVICE_FRAME_ONLY"]),
+    (
+        "cursor_specialized",
+        &["LAYER_MODELS", "CURSOR_MODEL_SPECIALIZED"],
+    ),
+];
+
+/// Les shaders du compositeur macOS (`src/shaders.metal`), précompilés ICI en
+/// `.metallib` quand la CLI Metal est disponible (Xcode complet — les runners CI),
+/// puis embarqués via `include_bytes!` (`embedded_metallib` dans
+/// `compositor_macos.rs`) et chargés au runtime par `new_library_with_data`, qui ne
+/// touche pas MTLCompilerService. La compilation MSL à l'exécution reste en filet de
+/// secours pour les builds locaux (CLT seul, pas de CLI `metal`).
+///
+/// Pourquoi : sur un hôte 2014 sous charge (Electron + capture ScreenCaptureKit + STT),
+/// `MTLDevice::new_library_with_source` puis `new_render_pipeline_state` renvoient
+/// « Compilation failed » de façon PERSISTANTE — quatre tentatives espacées de
+/// backoff échouent toutes — alors que la même source compile en 0,3 s hors
+/// Electron, GPU identique. Précompiler déplace le travail dans un contexte où il
+/// réussit toujours et rend le runtime indépendant du compilateur MSL.
+///
+/// Dégradation : sans CLI Metal (CLT local), chaque `.metallib` est écrit vide et
+/// `has_metal_metallibs` n'est pas émis — le runtime retombe sur la compilation à
+/// la source, exactement le comportement d'avant. Un échec de compilation MSL ici
+/// est en revanche FATAL (même posture que le HLSL côté Windows) : une faute de
+/// syntaxe doit casser `cargo build`, pas l'ouverture de l'éditeur chez l'utilisateur.
+///
+/// `-std=macos-metal2.4` + `-target air64-apple-macos12.0.0` : la metallib doit
+/// charger sur macOS 12 (l'OS de déploiement). Un binaire compilé avec le std Metal
+/// du SDK du runner (macOS 15 → Metal 3.x) serait refusé par `new_library_with_data`
+/// sur macOS 12. Si ces drapeaux ne sont pas acceptés par la toolchain, on retente
+/// sans — une métallib non chargeable sur 12 ne vaut pas mieux qu'un placeholder :
+/// le fallback source prend le relais, on ne panique que sur une vraie faute MSL.
+fn compile_metal_metallibs(out: &Path) {
+    use std::process::Command;
+
+    fn xcrun_path(tool: &str) -> Option<String> {
+        let o = Command::new("xcrun")
+            .args(["-f", tool])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+
+    let (Some(metal_bin), Some(metallib_bin)) = (xcrun_path("metal"), xcrun_path("metallib"))
+    else {
+        eprintln!(
+            "cargo:warning=compositor build.rs: CLI metal introuvable (CLT sans Xcode) — \
+             .metallib non précompilées, le runtime compilera les shaders MSL à la source"
+        );
+        for (name, _) in METAL_VARIANTS {
+            std::fs::write(out.join(format!("{name}.metalib")), b"").expect("placeholder metalib");
+        }
+        return;
+    };
+
+    let mut all_ok = true;
+    for (name, defines) in METAL_VARIANTS {
+        let air = out.join(format!("{name}.air"));
+        let metalib = out.join(format!("{name}.metalib"));
+
+        // Tentative stricte (cible macOS 12) puis dégradée (SDK courant, drapeaux
+        // nus). La dernière tentative ne porte AUCUN drapeau de cible : si elle
+        // échoue, c'est une faute MSL → panic (même posture que le HLSL Windows).
+        let mut attempts: Vec<Vec<String>> = vec![
+            vec![
+                "-c".into(),
+                "src/shaders.metal".into(),
+                "-std=macos-metal2.4".into(),
+                "-target".into(),
+                "air64-apple-macos12.0.0".into(),
+            ],
+            vec!["-c".into(), "src/shaders.metal".into()],
+        ];
+        for args in attempts.iter_mut() {
+            for d in *defines {
+                args.push(format!("-D{d}=1"));
+            }
+            args.push("-o".into());
+            args.push(air.display().to_string());
+        }
+
+        let mut compiled: Option<Vec<u8>> = None;
+        let mut last_err = String::new();
+        for args in &attempts {
+            match Command::new(&metal_bin).args(args).output() {
+                Ok(o) if o.status.success() => {
+                    let lib = Command::new(&metallib_bin)
+                        .args([air.display().to_string(), "-o".into()])
+                        .arg(&metalib)
+                        .output();
+                    match lib {
+                        Ok(o) if o.status.success() => {
+                            let bytes = std::fs::read(&metalib).expect("lecture metalib");
+                            if !bytes.is_empty() {
+                                compiled = Some(bytes);
+                                break;
+                            }
+                            last_err = "metallib : fichier vide".into();
+                        }
+                        Ok(o) => {
+                            last_err = format!(
+                                "metallib : {} ({})",
+                                String::from_utf8_lossy(&o.stderr),
+                                o.status
+                            );
+                        }
+                        Err(e) => last_err = format!("metallib spawn : {e}"),
+                    }
+                }
+                Ok(o) => {
+                    last_err = format!("metal : {}", String::from_utf8_lossy(&o.stderr));
+                }
+                Err(e) => last_err = format!("metal spawn : {e}"),
+            }
+        }
+
+        match compiled {
+            Some(bytes) => {
+                std::fs::write(&metalib, bytes).expect("écriture metalib");
+            }
+            // Les deux tentatives ont échoué, y compris celle sans drapeaux de
+            // cible : faute MSL, on panique pour casser le build ici plutôt qu'à
+            // l'ouverture de l'éditeur chez l'utilisateur.
+            None => panic!("shaders.metal ({name}) ne compile pas :\n{last_err}"),
+        }
+    }
+
+    if all_ok {
+        println!("cargo:rustc-cfg=has_metal_metallibs");
+    }
+    println!("cargo::rustc-check-cfg=cfg(has_metal_metallibs)");
+    println!("cargo:rerun-if-changed=src/shaders.metal");
 }
 
 /// Flags `-I` supplémentaires pour que clang trouve les en-têtes « freestanding » qu'il
