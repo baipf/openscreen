@@ -82,13 +82,19 @@ readonly OUT_DIR="${OUT_ROOT}/${OS_ARCH}"
 # Kept beside the other build constants so it is greppable next to the ffmpeg one in
 # scripts/fetch-ffmpeg-macos.mjs; the two must agree, and both must match
 # `mac.minimumSystemVersion` in electron-builder.json5.
-readonly MACOS_DEPLOYMENT_TARGET="13.0"
+readonly MACOS_DEPLOYMENT_TARGET="12.0"
 
 # Determine the default backend flag for this host.
 backend_flag_for_host() {
   case "${OS_ARCH}" in
     darwin-arm64) echo "-DOSC_ENABLE_METAL=ON" ;;
-    darwin-x64)   echo "" ;;
+    # Intel Mac : CPU pur. Le backend BLAS (Accelerate) segfaulte de façon
+    # déterministe dans ggml_backend_blas_graph_compute pendant l'encodage sur
+    # les MacBook Intel 2014 (whisper_lang_auto_detect → whisper_encode_internal,
+    # SIGSEGV sans adresse valide) selon la forme des buffers — cf. rapports
+    # DiagnosticReports de janvier 2027. Le backend CPU seul reste assez rapide
+    # (56x temps réel mesuré) et ne plante pas.
+    darwin-x64)   echo "-DGGML_BLAS=OFF" ;;
     win32-x64|linux-x64|linux-arm64) echo "-DOSC_ENABLE_VULKAN=ON" ;;
     # Windows on ARM: CPU (ARM NEON), not Vulkan. ggml's Vulkan backend needs glslc
     # from the Vulkan SDK to compile its shaders, and requiring a ~1 GB SDK install

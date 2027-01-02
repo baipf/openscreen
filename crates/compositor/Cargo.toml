@@ -83,9 +83,21 @@ metal = "0.29"
 objc = "0.2"
 block = "0.1"
 core-foundation = "0.9"
+# dladdr pour localiser le répertoire du module natif (cache des archives PSO).
+libc = "0.2"
 # Effets shader (`shader_fx::to_msl`) : naga vers MSL. wgpu l'active déjà par l'unification des
 # features, mais rien ne le garantit : déclaré ici, à la même version (24) que plus haut.
 naga = { version = "24", features = ["msl-out"] }
+
+# Helper autonome qui précompile les pipeline states dans un ARCHIVE binaire Metal
+# (MTLBinaryArchive) hors du processus Electron — cf. `pso_prewarm_main` dans
+# `compositor_macos.rs`. L'archive est sérialisée à côté du module natif ; au
+# runtime, les PSO se chargent depuis l'archive sans toucher MTLCompilerService
+# (dont le XPC échoue de façon persistante sous la charge d'Electron sur le
+# MacBook Intel 2014).
+[[bin]]
+name = "compositor-pso-prewarm"
+path = "src/bin/compositor_pso_prewarm.rs"
 
 # Linux : wgpu (Vulkan) pour le rendu, pollster pour block_on les ops wgpu,
 # cosmic-text pour la rastérisation du texte (remplace DirectWrite/CoreText).

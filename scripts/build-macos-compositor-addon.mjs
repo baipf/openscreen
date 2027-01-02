@@ -98,6 +98,18 @@ await run(cargo, ["build", "-p", "compositor-view-napi", "--release"], {
 	env: { ...process.env, MAC_FFMPEG_DIR: macFfmpegDir },
 });
 
+// Le helper PSO (compositor-pso-prewarm) se construit dans le même passage : il
+// partage le crate `openscreen-compositor` et doit être embarqué à côté du .node
+// pour que le compositeur puisse précompiler les pipeline states hors d'Electron
+// (cf. pso_archive dans compositor_macos.rs).
+await run(cargo, ["build", "--release", "-p", "openscreen-compositor", "--bin", "compositor-pso-prewarm"], {
+	env: { ...process.env, MAC_FFMPEG_DIR: macFfmpegDir },
+});
+const builtHelper = path.join(CRATES_DIR, "target", "release", "compositor-pso-prewarm");
+if (!fs.existsSync(builtHelper)) {
+	throw new Error(`Compositor addon build completed but ${builtHelper} was not found.`);
+}
+
 // cdylib on macOS is a .dylib; node's require() wants the .node extension but does not
 // care what is inside — it dlopens it and calls the napi entry point either way.
 const builtDylib = path.join(CRATES_DIR, "target", "release", "libcompositor_view.dylib");
@@ -351,6 +363,26 @@ installAtomically(builtDylib, archDest);
 // is the one that gets its dylibs and its @rpath.
 vendorFfmpegDylibs(archDest, macFfmpegDir);
 stageFfmpegBinary(archBinDir, macFfmpegDir);
+
+// Le helper lie les mêmes dylibs ffmpeg que le .node : mêmes trois éditions
+// (références -> @rpath, rpath @loader_path, re-signature ad-hoc), puis il est
+// déposé à côté du .node — `pso_cache_dir()` le cherche via dladdr, dans le
+// répertoire de compositor_view.node.
+{
+	const helperDest = path.join(archBinDir, "compositor-pso-prewarm");
+	fs.copyFileSync(builtHelper, helperDest);
+	fs.chmodSync(helperDest, 0o755);
+	const deps = execFileSync("otool", ["-L", helperDest], { encoding: "utf8" })
+		.split("\n")
+		.map((line) => line.trim().split(" ")[0])
+		.filter((p) => p.startsWith("/") && /lib(av|sw)\w+\.\d+\.dylib$/.test(p));
+	for (const dep of deps) {
+		execFileSync("install_name_tool", ["-change", dep, `@rpath/${path.basename(dep)}`, helperDest]);
+	}
+	execFileSync("install_name_tool", ["-add_rpath", "@loader_path", helperDest]);
+	execFileSync("codesign", ["--force", "--sign", "-", helperDest]);
+	console.log(`Copied ${helperDest}`);
+}
 
 console.log(`Built  ${builtDylib}`);
 console.log(`Copied ${dest}`);

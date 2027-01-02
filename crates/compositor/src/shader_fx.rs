@@ -870,6 +870,7 @@ pub fn compile_metal(
         crate::compositor_macos::make_pipeline(
             device,
             &library,
+            "",
             &msl.vs,
             &msl.fs,
             metal::MTLPixelFormat::RGBA8Unorm,

@@ -374,8 +374,13 @@ pub struct Compositor {
     /// `pipeline_main` et `pipeline_add` compilés AVEC les modèles 3D (`LAYER_MODELS`, cf.
     /// l'en-tête de `shaders.metal`). Les deux autres ne les ont pas ; `draw_layer` bascule sur
     /// ceux-ci le temps du draw d'un modèle (`LayerCB::needs_models`).
-    pipeline_main_models: metal::RenderPipelineState,
-    pipeline_add_models: metal::RenderPipelineState,
+    /// CRÉATION PARESSEUSE : le `ps_main` complet avec `LAYER_MODELS` dépasse les limites du
+    /// compilateur Metal backend sur Intel Iris Pro (MacBook 2014) et échoue de façon
+    /// DÉTERMINISTE à la création du PSO (« Compilation failed », même hors Electron),
+    /// alors que les variantes spécialisées (`ps_cursor_model`, `ps_device_frame`) passent.
+    /// Extérieur None = pas encore tenté, intérieur None = création échouée — les calques
+    /// modèles sans variante spécialisée (modes 16 impact, 19 verre) sont alors ignorés.
+    pipeline_models: RefCell<Option<Option<(metal::RenderPipelineState, metal::RenderPipelineState)>>>,
     /// La passe en cours a été ouverte sur `pipeline_add` (cf. `begin_pass`) : dit à
     /// `draw_layer` laquelle des deux variantes « modèles » prendre.
     layer_add: std::cell::Cell<bool>,
@@ -815,15 +820,20 @@ fn load_library(
 	let variant = metallib_variant_for(label);
 	if let Some(data) = embedded_metallib(variant) {
 		match device.new_library_with_data(data) {
-			Ok(lib) => return Ok(lib),
+			Ok(lib) => {
+				eprintln!("[compositor] load_library({label}) : metallib précompilée chargée ({} octets)", data.len());
+				return Ok(lib);
+			}
 			Err(e) => {
 				// Ex. métallib compilée pour un std Metal trop récent pour cet OS :
 				// on retombe sur la compilation source plutôt que d'échouer.
 				eprintln!(
-					"[compositor] métallib précompilée ({label}) refusée par cet OS ({e}) — compilation source"
+					"[compositor] métallib précompilée ({label}) refusée par cet OS ({e:?}) — compilation source"
 				);
 			}
 		}
+	} else {
+		eprintln!("[compositor] load_library({label}) : pas de métallib intégrée — compilation source");
 	}
 	compile_library_with_retry(device, source, label)
 }
@@ -831,69 +841,373 @@ fn load_library(
 /// Combien d'effets compilés le compositeur garde. Un agent qui itère en crée un par version.
 const SHADER_FX_CACHE: usize = 64;
 
+// ===== Archive binaire de pipeline states (PSO) =====
+//
+// `new_render_pipeline_state` échoue de façon persistante dans le processus
+// Electron sur le MacBook Intel 2014 ("Compilation failed", même avec retries),
+// alors qu'il réussit en 0.3 s dans un processus séparé. Stratégie :
+//   1. un helper autonome (`compositor-pso-prewarm`, cf. bin/) construit tous
+//      les PSO standard dans un `MTLBinaryArchive` et le sérialise à côté du
+//      module natif ;
+//   2. au runtime, chaque PSO standard se charge depuis l'archive — Metal
+//      retrouve le pipeline compilé par correspondance de descripteur, sans
+//      invoquer MTLCompilerService ;
+//   3. tout échec de ce chemin retombe sur la compilation runtime avec retries
+//      (chemin historique).
+
+/// Identifiant de variante de métallib (cf. `metallib_variant_for`).
+/// `variant` vide = hors manifeste (effets shader dynamiques) → pas d'archive.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PsoSpec {
+	variant: &'static str,
+	vs: &'static str,
+	fs: &'static str,
+	fmt: u8,   // 0 RGBA8Unorm, 1 R8Unorm, 2 RG8Unorm
+	blend: u8, // 0 Replace, 1 Over, 2 Add
+	konst: i32, // -1 = pas de constantes de fonction
+}
+
+/// Version de l'archive : incrémenter dès que `shaders.metal`, le manifeste
+/// ou la construction de descripteur changent — le nom de fichier porte la
+/// version, donc une nouvelle version invalide l'ancienne archive.
+pub const PSO_ARCHIVE_VERSION: u32 = 1;
+
+/// Tous les PSO standard du compositeur. Le helper les précompile tous en un
+/// seul passage ; le runtime ne spawn le helper que si l'archive est absente.
+pub const PSO_MANIFEST: &[PsoSpec] = &[
+	// bibliothèque principal (new_sized)
+	PsoSpec { variant: "principal", vs: "vs_main", fs: "ps_main", fmt: 0, blend: 1, konst: -1 },
+	PsoSpec { variant: "principal", vs: "vs_fs", fs: "ps_y", fmt: 1, blend: 0, konst: -1 },
+	PsoSpec { variant: "principal", vs: "vs_fs", fs: "ps_uv", fmt: 2, blend: 0, konst: -1 },
+	PsoSpec { variant: "principal", vs: "vs_fs", fs: "ps_tex", fmt: 0, blend: 1, konst: -1 },
+	PsoSpec { variant: "principal", vs: "vs_main", fs: "ps_main", fmt: 0, blend: 2, konst: -1 },
+	PsoSpec { variant: "principal", vs: "vs_fs", fs: "ps_kawase_down", fmt: 0, blend: 0, konst: -1 },
+	PsoSpec { variant: "principal", vs: "vs_fs", fs: "ps_kawase_up", fmt: 0, blend: 0, konst: -1 },
+	// bibliothèque models (new_sized)
+	PsoSpec { variant: "models", vs: "vs_main", fs: "ps_main", fmt: 0, blend: 1, konst: -1 },
+	PsoSpec { variant: "models", vs: "vs_main", fs: "ps_main", fmt: 0, blend: 2, konst: -1 },
+	// cadre d'appareil (device_frame)
+	PsoSpec { variant: "device_only", vs: "vs_main", fs: "ps_device_frame", fmt: 0, blend: 1, konst: -1 },
+	// curseur spécialisé : 5 groupes × (Over, Add), constante Int groupe 0..=4
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 1, konst: 0 },
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 1, konst: 1 },
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 1, konst: 2 },
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 1, konst: 3 },
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 1, konst: 4 },
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 2, konst: 0 },
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 2, konst: 1 },
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 2, konst: 2 },
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 2, konst: 3 },
+	PsoSpec { variant: "cursor_specialized", vs: "vs_main", fs: "ps_cursor_model", fmt: 0, blend: 2, konst: 4 },
+];
+
+fn fmt_id(format: metal::MTLPixelFormat) -> u8 {
+	match format {
+		metal::MTLPixelFormat::RGBA8Unorm => 0,
+		metal::MTLPixelFormat::R8Unorm => 1,
+		metal::MTLPixelFormat::RG8Unorm => 2,
+		_ => u8::MAX,
+	}
+}
+
+fn blend_id(blend: Blend) -> u8 {
+	match blend {
+		Blend::Replace => 0,
+		Blend::Over => 1,
+		Blend::Add => 2,
+	}
+}
+
+fn fmt_from_id(id: u8) -> metal::MTLPixelFormat {
+	match id {
+		1 => metal::MTLPixelFormat::R8Unorm,
+		2 => metal::MTLPixelFormat::RG8Unorm,
+		_ => metal::MTLPixelFormat::RGBA8Unorm,
+	}
+}
+
+fn blend_from_id(id: u8) -> Blend {
+	match id {
+		1 => Blend::Over,
+		2 => Blend::Add,
+		_ => Blend::Replace,
+	}
+}
+
+/// (source MSL, label de chargement) pour un identifiant de variante.
+fn variant_source_label(variant: &str) -> (String, &'static str) {
+	match variant {
+		"models" => (msl_source_with_models(), "modèles"),
+		"device_only" => (msl_source_device_only(), "device_frame"),
+		"cursor_specialized" => (msl_source_cursor_specialized(), "cursor_model"),
+		_ => (include_str!("shaders.metal").to_string(), "principal"),
+	}
+}
+
+/// Répertoire du module natif courant (là où vit `compositor_view.node`) —
+/// le helper binaire et l'archive sérialisée y sont placés. `dladdr` sur une
+/// fonction de CE module donne le chemin du .node chargé.
+fn pso_cache_dir() -> Option<std::path::PathBuf> {
+	unsafe {
+		let mut info: libc::Dl_info = std::mem::zeroed();
+		let sym = pso_cache_dir as unsafe extern "Rust" fn() -> Option<std::path::PathBuf> as *const libc::c_void;
+		if libc::dladdr(sym, &mut info) == 0 || info.dli_fname.is_null() {
+			return None;
+		}
+		let path = std::ffi::CStr::from_ptr(info.dli_fname).to_string_lossy();
+		std::path::Path::new(path.as_ref()).parent().map(|d| d.to_path_buf())
+	}
+}
+
+fn pso_archive_path() -> Option<std::path::PathBuf> {
+	pso_cache_dir().map(|d| d.join(format!("compositor-pso-v{PSO_ARCHIVE_VERSION}.archive")))
+}
+
+/// Le helper n'est tenté qu'une fois par processus : s'il échoue, on ne
+/// relance pas à chaque `make_pipeline`.
+static PSO_HELPER_ATTEMPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Génère l'archive PSO via le helper si elle n'existe pas encore.
+fn ensure_pso_archive() {
+	use std::sync::atomic::Ordering;
+	if PSO_HELPER_ATTEMPTED.swap(true, Ordering::Relaxed) {
+		return;
+	}
+	let Some(path) = pso_archive_path() else {
+		eprintln!("[compositor] archive PSO : répertoire du module introuvable (dladdr)");
+		return;
+	};
+	if path.exists() {
+		return;
+	}
+	let helper = path.with_file_name("compositor-pso-prewarm");
+	if !helper.exists() {
+		eprintln!("[compositor] helper PSO absent : {}", helper.display());
+		return;
+	}
+	eprintln!("[compositor] génération de l'archive PSO via le helper…");
+	match std::process::Command::new(&helper).arg(&path).output() {
+		Ok(o) if o.status.success() => {
+			eprintln!("[compositor] archive PSO générée : {}", path.display());
+		}
+		Ok(o) => eprintln!(
+			"[compositor] helper PSO échec {} : {}",
+			o.status,
+			String::from_utf8_lossy(&o.stderr)
+		),
+		Err(e) => eprintln!("[compositor] helper PSO spawn : {e}"),
+	}
+}
+
+/// Construction partagée du descripteur de pipeline rendu (chemin archive ET
+/// chemin compilation runtime — l'archive ne matche que si les descripteurs
+/// sont identiques de part et d'autre, d'où ce point unique).
+fn build_render_descriptor(
+	library: &metal::Library,
+	vs: &str,
+	fs: &str,
+	konst: Option<i32>,
+	format: metal::MTLPixelFormat,
+	blend: Blend,
+) -> Result<metal::RenderPipelineDescriptor> {
+	let fc = konst.map(|v| {
+		let fcv = metal::FunctionConstantValues::new();
+		fcv.set_constant_value_at_index(
+			&v as *const i32 as *const std::ffi::c_void,
+			metal::MTLDataType::Int,
+			0,
+		);
+		fcv
+	});
+	let vs_fn = library
+		.get_function(vs, None)
+		.map_err(|e| anyhow!("MTLLibrary::get_function('{vs}') : {e}"))?;
+	let fs_fn = library
+		.get_function(fs, fc)
+		.map_err(|e| anyhow!("MTLLibrary::get_function('{fs}') : {e}"))?;
+
+	let desc = metal::RenderPipelineDescriptor::new();
+	desc.set_vertex_function(Some(&vs_fn));
+	desc.set_fragment_function(Some(&fs_fn));
+	// metal-rs n'expose pas de constructeur pour
+	// `RenderPipelineColorAttachmentDescriptor` : la pièce jointe 0 se configure sur
+	// le tableau que le descripteur possède déjà.
+	let ca = desc
+		.color_attachments()
+		.object_at(0)
+		.ok_or_else(|| anyhow!("RenderPipelineDescriptor::color_attachments(0) est nul"))?;
+	ca.set_pixel_format(format);
+	if blend != Blend::Replace {
+		ca.set_blending_enabled(true);
+		ca.set_rgb_blend_operation(metal::MTLBlendOperation::Add);
+		ca.set_alpha_blend_operation(metal::MTLBlendOperation::Add);
+		let (src, dst) = match blend {
+			Blend::Over => (metal::MTLBlendFactor::One, metal::MTLBlendFactor::OneMinusSourceAlpha),
+			Blend::Add => (metal::MTLBlendFactor::BlendColor, metal::MTLBlendFactor::One),
+			Blend::Replace => unreachable!(),
+		};
+		ca.set_source_rgb_blend_factor(src);
+		ca.set_destination_rgb_blend_factor(dst);
+		ca.set_source_alpha_blend_factor(src);
+		ca.set_destination_alpha_blend_factor(dst);
+	}
+	Ok(desc)
+}
+
+/// Charge un PSO depuis l'archive sérialisée. Retourne Err si l'archive est
+/// illisible ou ne contient pas ce descripteur — l'appelant retombe alors sur
+/// la compilation runtime.
+fn load_pso_from_archive(
+	device: &metal::Device,
+	archive_path: &std::path::Path,
+	library: &metal::Library,
+	vs: &str,
+	fs: &str,
+	konst: Option<i32>,
+	format: metal::MTLPixelFormat,
+	blend: Blend,
+) -> Result<metal::RenderPipelineState> {
+	let desc = build_render_descriptor(library, vs, fs, konst, format, blend)?;
+	let url = metal::URL::new_with_string(&format!("file://{}", archive_path.display().to_string().replace(' ', "%20")));
+	let bdesc = metal::BinaryArchiveDescriptor::new();
+	bdesc.set_url(&url);
+	let archive = device
+		.new_binary_archive_with_descriptor(&bdesc)
+		.map_err(|e| anyhow!("new_binary_archive : {e}"))?;
+	desc.set_binary_archives(&[&archive]);
+	device
+		.new_render_pipeline_state(&desc)
+		.map_err(|e| anyhow!("new_render_pipeline_state (depuis archive) : {e}"))
+}
+
+/// Point d'entrée du helper `compositor-pso-prewarm`. Construit tous les PSO
+/// du manifeste dans une archive fraîche et la sérialise (écriture tmp puis
+/// rename atomique).
+pub fn pso_prewarm_main() -> i32 {
+	let args: Vec<String> = std::env::args().collect();
+	let Some(out) = args.get(1) else {
+		eprintln!("usage : compositor-pso-prewarm <chemin-archive-sortie>");
+		return 2;
+	};
+	match pso_prewarm_build(std::path::Path::new(out)) {
+		Ok(()) => 0,
+		Err(e) => {
+			eprintln!("[prewarm] {e:#}");
+			1
+		}
+	}
+}
+
+fn pso_prewarm_build(out: &std::path::Path) -> Result<()> {
+	let device = metal::Device::system_default()
+		.ok_or_else(|| anyhow!("aucun device Metal disponible"))?;
+	let bdesc = metal::BinaryArchiveDescriptor::new();
+	let archive = device
+		.new_binary_archive_with_descriptor(&bdesc)
+		.map_err(|e| anyhow!("new_binary_archive : {e}"))?;
+	for spec in PSO_MANIFEST {
+		let (source, label) = variant_source_label(spec.variant);
+		// Un PSO qui ne compile pas sur CE GPU (ex. ps_main+LAYER_MODELS sur Intel
+		// Iris Pro) ne doit pas priver l'archive des autres : on journalise et on
+		// continue. Au runtime, un descripteur absent de l'archive retombe sur la
+		// compilation source, qui elle-même peut échouer proprement.
+		let built = load_library(&device, &source, label).and_then(|lib| {
+			let desc = build_render_descriptor(
+				&lib,
+				spec.vs,
+				spec.fs,
+				(spec.konst >= 0).then_some(spec.konst),
+				fmt_from_id(spec.fmt),
+				blend_from_id(spec.blend),
+			)?;
+			desc.set_binary_archives(&[&archive]);
+			archive
+				.add_render_pipeline_functions_with_descriptor(desc.as_ref())
+				.map_err(|e| anyhow!("add_render_pipeline : {e}"))
+		});
+		match built {
+			Ok(_) => eprintln!("[prewarm] {}+{} ({}) : ajouté", spec.vs, spec.fs, spec.variant),
+			Err(e) => eprintln!(
+				"[prewarm] {}+{} ({}) : ÉCHEC ({e:#}) — ignoré",
+				spec.vs, spec.fs, spec.variant
+			),
+		}
+	}
+	let tmp = out.with_extension("archive.tmp");
+	let url = metal::URL::new_with_string(&format!("file://{}", tmp.display().to_string().replace(' ', "%20")));
+	archive
+		.serialize_to_url(&url)
+		.map_err(|e| anyhow!("serialize_to_url : {e}"))?;
+	std::fs::rename(&tmp, out)?;
+	Ok(())
+}
+
 /// Un pipeline state à une seule pièce jointe couleur. Aussi celui des effets shader
-/// (`shader_fx::compile_metal`), construit sur leur thread de fond.
+/// (`shader_fx::compile_metal`, `variant` vide → pas d'archive PSO), construit sur leur
+/// thread de fond. `variant` = identifiant de variante métallib du manifeste
+/// (`principal`, `models`, `device_only`, `cursor_specialized`) pour le chemin archive.
 pub(crate) fn make_pipeline(
     device: &metal::Device,
     library: &metal::Library,
+    variant: &str,
     vs: &str,
     fs: &str,
     format: metal::MTLPixelFormat,
     blend: Blend,
 ) -> Result<metal::RenderPipelineState> {
-    make_pipeline_with_constants(device, library, vs, fs, None, format, blend)
+    make_pipeline_with_constants(device, library, variant, vs, fs, None, format, blend)
 }
 
-fn make_pipeline_with_constants(
+pub(crate) fn make_pipeline_with_constants(
     device: &metal::Device,
     library: &metal::Library,
+    variant: &str,
     vs: &str,
     fs: &str,
-    constants: Option<&metal::FunctionConstantValues>,
+    konst: Option<i32>,
     format: metal::MTLPixelFormat,
     blend: Blend,
 ) -> Result<metal::RenderPipelineState> {
-    let vs_fn = library
-        .get_function(vs, None)
-        .map_err(|e| anyhow!("MTLLibrary::get_function('{vs}') : {e}"))?;
-    let fs_fn = library
-        .get_function(fs, constants.cloned())
-        .map_err(|e| anyhow!("MTLLibrary::get_function('{fs}') : {e}"))?;
-
-    let desc = metal::RenderPipelineDescriptor::new();
-    desc.set_vertex_function(Some(&vs_fn));
-    desc.set_fragment_function(Some(&fs_fn));
-    // metal-rs n'expose pas de constructeur pour
-    // `RenderPipelineColorAttachmentDescriptor` : la pièce jointe 0 se configure sur
-    // le tableau que le descripteur possède déjà.
-    let ca = desc
-        .color_attachments()
-        .object_at(0)
-        .ok_or_else(|| anyhow!("RenderPipelineDescriptor::color_attachments(0) est nul"))?;
-    ca.set_pixel_format(format);
-    if blend != Blend::Replace {
-        ca.set_blending_enabled(true);
-        ca.set_rgb_blend_operation(metal::MTLBlendOperation::Add);
-        ca.set_alpha_blend_operation(metal::MTLBlendOperation::Add);
-        let (src, dst) = match blend {
-            Blend::Over => (metal::MTLBlendFactor::One, metal::MTLBlendFactor::OneMinusSourceAlpha),
-            Blend::Add => (metal::MTLBlendFactor::BlendColor, metal::MTLBlendFactor::One),
-            Blend::Replace => unreachable!(),
-        };
-        ca.set_source_rgb_blend_factor(src);
-        ca.set_destination_rgb_blend_factor(dst);
-        ca.set_source_alpha_blend_factor(src);
-        ca.set_destination_alpha_blend_factor(dst);
+    // Chemin archive : PSO précompilé hors d'Electron, chargé sans compilateur.
+    if !variant.is_empty() {
+        let fi = fmt_id(format);
+        let bi = blend_id(blend);
+        let konst_i = konst.unwrap_or(-1);
+        if PSO_MANIFEST.iter().any(|s| {
+            s.variant == variant && s.vs == vs && s.fs == fs && s.fmt == fi && s.blend == bi && s.konst == konst_i
+        }) {
+            ensure_pso_archive();
+            if let Some(apath) = pso_archive_path() {
+                match load_pso_from_archive(device, &apath, library, vs, fs, konst, format, blend) {
+                    Ok(ps) => {
+                        eprintln!("[compositor] make_pipeline({vs}+{fs}) : PSO chargé depuis l'archive");
+                        return Ok(ps);
+                    }
+                    Err(e) => {
+                        eprintln!("[compositor] make_pipeline({vs}+{fs}) : archive PSO — {e} — compilation runtime");
+                    }
+                }
+            }
+        }
     }
+    let desc = build_render_descriptor(library, vs, fs, konst, format, blend)?;
 	let mut last_err: Option<anyhow::Error> = None;
 	let mut ps: Option<metal::RenderPipelineState> = None;
 	for attempt in 0..4u32 {
 		match device.new_render_pipeline_state(&desc) {
 			Ok(state) => {
+				eprintln!(
+					"[compositor] make_pipeline({vs}+{fs}) : ok à la tentative {}",
+					attempt + 1
+				);
 				ps = Some(state);
 				break;
 			}
 			Err(e) => {
+				eprintln!(
+					"[compositor] make_pipeline({vs}+{fs}) : tentative {} échouée — {e:?}",
+					attempt + 1
+				);
 				last_err = Some(anyhow!("new_render_pipeline_state({vs}+{fs}) : {e}"));
 				if attempt < 3 {
 					std::thread::sleep(std::time::Duration::from_millis(
@@ -945,6 +1259,7 @@ impl Compositor {
         let pipeline_main = make_pipeline(
             device,
             &library,
+            "principal",
             "vs_main",
             "ps_main",
             metal::MTLPixelFormat::RGBA8Unorm,
@@ -953,6 +1268,7 @@ impl Compositor {
         let pipeline_fs_y = make_pipeline(
             device,
             &library,
+            "principal",
             "vs_fs",
             "ps_y",
             metal::MTLPixelFormat::R8Unorm,
@@ -961,6 +1277,7 @@ impl Compositor {
         let pipeline_fs_uv = make_pipeline(
             device,
             &library,
+            "principal",
             "vs_fs",
             "ps_uv",
             metal::MTLPixelFormat::RG8Unorm,
@@ -969,6 +1286,7 @@ impl Compositor {
         let pipeline_fs_tex = make_pipeline(
             device,
             &library,
+            "principal",
             "vs_fs",
             "ps_tex",
             metal::MTLPixelFormat::RGBA8Unorm,
@@ -977,35 +1295,18 @@ impl Compositor {
         let pipeline_add = make_pipeline(
             device,
             &library,
-            "vs_main",
-            "ps_main",
-            metal::MTLPixelFormat::RGBA8Unorm,
-            Blend::Add,
-        )?;
-        let library_models =
-            load_library(device, &msl_source_with_models(), "modèles")?;
-        let pipeline_main_models = make_pipeline(
-            device,
-            &library_models,
-            "vs_main",
-            "ps_main",
-            metal::MTLPixelFormat::RGBA8Unorm,
-            Blend::Over,
-        )?;
-        let pipeline_add_models = make_pipeline(
-            device,
-            &library_models,
+            "principal",
             "vs_main",
             "ps_main",
             metal::MTLPixelFormat::RGBA8Unorm,
             Blend::Add,
         )?;
         let pipeline_kdown = make_pipeline(
-            device, &library, "vs_fs", "ps_kawase_down",
+            device, &library, "principal", "vs_fs", "ps_kawase_down",
             metal::MTLPixelFormat::RGBA8Unorm, Blend::Replace,
         )?;
         let pipeline_kup = make_pipeline(
-            device, &library, "vs_fs", "ps_kawase_up",
+            device, &library, "principal", "vs_fs", "ps_kawase_up",
             metal::MTLPixelFormat::RGBA8Unorm, Blend::Replace,
         )?;
 
@@ -1043,8 +1344,7 @@ impl Compositor {
             pipeline_fs_uv,
             pipeline_fs_tex,
             pipeline_add,
-            pipeline_main_models,
-            pipeline_add_models,
+            pipeline_models: RefCell::new(None),
             layer_add: std::cell::Cell::new(false),
             bg_cache: RefCell::new(None),
             device_shadow_cache: RefCell::new(None),
@@ -1451,6 +1751,7 @@ impl Compositor {
         let p = make_pipeline(
             &self.gpu.device,
             &lib,
+            "device_only",
             "vs_main",
             "ps_device_frame",
             metal::MTLPixelFormat::RGBA8Unorm,
@@ -1458,6 +1759,56 @@ impl Compositor {
         )?;
         *self.pipeline_device_frame.borrow_mut() = Some(p.clone());
         Ok(p)
+    }
+
+    /// Variantes « modèles » du pipeline de passe, créées au premier usage. Échec
+    /// possible et déterministe sur Intel Iris Pro (cf. doc du champ) : l'appelant
+    /// (`draw_layer`) ignore alors le calque plutôt que d'échouer tout le rendu.
+    fn models_pipeline(&self, blend: Blend) -> Result<metal::RenderPipelineState> {
+        if let Some(Some(res)) = self.pipeline_models.borrow().as_ref() {
+            return Ok(match blend {
+                Blend::Add => res.1.clone(),
+                _ => res.0.clone(),
+            });
+        }
+        let built = load_library(&self.gpu.device, &msl_source_with_models(), "modèles")
+            .and_then(|lib| {
+                Ok((
+                    make_pipeline(
+                        &self.gpu.device,
+                        &lib,
+                        "models",
+                        "vs_main",
+                        "ps_main",
+                        metal::MTLPixelFormat::RGBA8Unorm,
+                        Blend::Over,
+                    )?,
+                    make_pipeline(
+                        &self.gpu.device,
+                        &lib,
+                        "models",
+                        "vs_main",
+                        "ps_main",
+                        metal::MTLPixelFormat::RGBA8Unorm,
+                        Blend::Add,
+                    )?,
+                ))
+            });
+        match &built {
+            Ok(_) => eprintln!("[compositor] pipelines models créés (paresseux)"),
+            Err(e) => eprintln!(
+                "[compositor] pipelines models indisponibles ({e:#}) — calques modèles sans pipeline spécialisé (modes 16, 19) ignorés"
+            ),
+        }
+        *self.pipeline_models.borrow_mut() = Some(built.ok());
+        let slot = self.pipeline_models.borrow();
+        let Some(res) = slot.as_ref().and_then(|o| o.as_ref()) else {
+            return Err(anyhow!("pipelines models indisponibles sur ce GPU"));
+        };
+        Ok(match blend {
+            Blend::Add => res.1.clone(),
+            _ => res.0.clone(),
+        })
     }
 
     fn cursor_model_pipeline(&self, group: usize, blend: Blend) -> Result<metal::RenderPipelineState> {
@@ -1485,28 +1836,23 @@ impl Compositor {
                 l
             }
         };
-        let fc = metal::FunctionConstantValues::new();
-        let val = idx as i32;
-        fc.set_constant_value_at_index(
-            &val as *const i32 as *const std::ffi::c_void,
-            metal::MTLDataType::Int,
-            0,
-        );
         let over = make_pipeline_with_constants(
             &self.gpu.device,
             &lib,
+            "cursor_specialized",
             "vs_main",
             "ps_cursor_model",
-            Some(&fc),
+            Some(idx as i32),
             metal::MTLPixelFormat::RGBA8Unorm,
             Blend::Over,
         )?;
         let add = make_pipeline_with_constants(
             &self.gpu.device,
             &lib,
+            "cursor_specialized",
             "vs_main",
             "ps_cursor_model",
-            Some(&fc),
+            Some(idx as i32),
             metal::MTLPixelFormat::RGBA8Unorm,
             Blend::Add,
         )?;
@@ -1693,13 +2039,11 @@ impl Compositor {
             } else {
                 None
             };
-            let models = specialized.as_ref().unwrap_or(if self.layer_add.get() {
-                &self.pipeline_add_models
-            } else {
-                &self.pipeline_main_models
-            });
-            enc.set_render_pipeline_state(models);
-            enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
+            let models = specialized.or_else(|| self.models_pipeline(blend).ok());
+            if let Some(models) = models.as_ref() {
+                enc.set_render_pipeline_state(models);
+                enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
+            }
             enc.set_render_pipeline_state(flat);
         } else {
             enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
