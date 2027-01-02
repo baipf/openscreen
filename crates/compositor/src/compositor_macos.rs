@@ -197,6 +197,53 @@ impl CVMetalTextureCache {
         Ok(unsafe { metal::Texture::from_ptr(owned as *mut metal::MTLTexture) })
     }
 
+    /// Comme `make_texture_from_pixel_buffer`, mais sans `Result` — `None` en cas
+    /// d'échec, sans construire d'`anyhow::Error`. Voir `nv12_srvs_lossy` pour le
+    /// pourquoi : la webcam absente est un cas banal, pas une erreur à déposer.
+    pub(crate) fn make_texture_from_pixel_buffer_lossy(
+        &self,
+        pixel_buffer: *mut std::ffi::c_void,
+        plane_index: usize,
+        pixel_format: metal::MTLPixelFormat,
+    ) -> Option<metal::Texture> {
+        let (w, h) = unsafe {
+            (
+                CVPixelBufferGetWidthOfPlane(pixel_buffer, plane_index),
+                CVPixelBufferGetHeightOfPlane(pixel_buffer, plane_index),
+            )
+        };
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let mut cv_texture: *mut std::ffi::c_void = std::ptr::null_mut();
+        let status = unsafe {
+            CVMetalTextureCacheCreateTextureFromImage(
+                std::ptr::null(),
+                self.0.as_ptr(),
+                pixel_buffer,
+                std::ptr::null(),
+                pixel_format as u64,
+                w,
+                h,
+                plane_index,
+                &mut cv_texture,
+            )
+        };
+        if status != 0 || cv_texture.is_null() {
+            return None;
+        }
+        let borrowed = unsafe { CVMetalTextureGetTexture(cv_texture) };
+        if borrowed.is_null() {
+            unsafe { CFRelease(cv_texture) };
+            return None;
+        }
+        // retain la texture, puis relâche le CVMetalTextureRef — même contrat que la
+        // variante `Result` : la `metal::Texture` rendue possède sa propre référence.
+        let owned = unsafe { objc_retain(borrowed) };
+        unsafe { CFRelease(cv_texture) };
+        Some(unsafe { metal::Texture::from_ptr(owned as *mut metal::MTLTexture) })
+    }
+
     /// Libère les textures que CoreVideo garde en cache. À appeler quand les
     /// `CVPixelBuffer` sources changent de dimensions (les entrées cachées pointent
     /// alors sur l'IOSurface précédent).
@@ -1718,6 +1765,38 @@ impl Compositor {
             uv = swizzled_view(&uv, [SWZ_RED, SWZ_GREEN, SWZ_ONE, SWZ_ALPHA]);
         }
         Ok((y, uv))
+    }
+
+    /// Comme `nv12_srvs`, mais sans `Result` : `None` quand la frame n'a pas de pixel
+    /// buffer ou que la création de texture échoue — sans construire ni relâcher une
+    /// `anyhow::Error`. Réservé à la webcam, dont l'absence est BANALE (clip sans caméra,
+    /// capture stoppée au moment où l'éditeur ouvre) : allouer puis déposer une erreur à
+    /// chaque frame absente a un chemin de drop indirect qui s'est révélé fragile sur le
+    /// MacBook Intel 2014 (SIGSEGV `compose_frame`, 2 janvier 2027 — l'appel indirect
+    /// traversait un bloc tas déjà recyclé).
+    pub unsafe fn nv12_srvs_lossy(
+        &self,
+        frame: *const AVFrame,
+    ) -> Option<(metal::Texture, metal::Texture)> {
+        let pb = Self::pixel_buffer_of(frame)?;
+        let cache = &self.metal_texture_cache;
+        let pixel_format = CVPixelBufferGetPixelFormatType(pb);
+        let (y_fmt, uv_fmt) = match pixel_format {
+            CV_420_10_BIPLANAR_VIDEO | CV_420_10_BIPLANAR_FULL => {
+                (metal::MTLPixelFormat::R16Unorm, metal::MTLPixelFormat::RG16Unorm)
+            }
+            _ => (metal::MTLPixelFormat::R8Unorm, metal::MTLPixelFormat::RG8Unorm),
+        };
+        let mut y = cache.make_texture_from_pixel_buffer_lossy(pb, 0, y_fmt)?;
+        let mut uv = cache.make_texture_from_pixel_buffer_lossy(pb, 1, uv_fmt)?;
+        let ten_bit = matches!(pixel_format, CV_420_10_BIPLANAR_VIDEO | CV_420_10_BIPLANAR_FULL);
+        if let Some(swizzle) = matrix_swizzle((*frame).colorspace, ten_bit) {
+            y = swizzled_view(&y, swizzle);
+        }
+        if matches!(pixel_format, CV_420_8_BIPLANAR_FULL | CV_420_10_BIPLANAR_FULL) {
+            uv = swizzled_view(&uv, [SWZ_RED, SWZ_GREEN, SWZ_ONE, SWZ_ALPHA]);
+        }
+        Some((y, uv))
     }
 
     /// Vide le `CVMetalTextureCache` — API symétrique de
@@ -3438,7 +3517,7 @@ impl Compositor {
         let (sy, suv) = self.nv12_srvs(screen)?;
         // La caméra peut manquer (clip sans webcam) : son absence ne doit pas emporter
         // l'écran avec elle.
-        let webcam_tex = self.nv12_srvs(webcam).ok();
+        let webcam_tex = self.nv12_srvs_lossy(webcam);
         let (stw, sth) = self.tex_dims(screen);
         let (wtw, wth) = self.tex_dims(webcam);
         let (scw, sch) = ((*screen).width as f32, (*screen).height as f32);
